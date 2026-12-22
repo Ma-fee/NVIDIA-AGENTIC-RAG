@@ -171,6 +171,7 @@ class Run(Record):
             or self.attempt != parent.attempt + 1
             or self.request_key == parent.request_key
             or parent.status not in (RunStatus.FAILED, RunStatus.TIMED_OUT, RunStatus.CANCELLED)
+            or (self.experiment_id is None) != (parent.experiment_id is None)
             or (self.experiment_id is not None and self.experiment_id == parent.experiment_id)
         ):
             raise ValueError("run does not satisfy the supplied retry relationship")

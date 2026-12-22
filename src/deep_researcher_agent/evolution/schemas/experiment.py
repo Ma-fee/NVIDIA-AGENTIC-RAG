@@ -75,9 +75,10 @@ class ToolSnapshot(Record):
 
     @model_validator(mode="after")
     def check_versions(self) -> Self:
-        if self.versions_by_name is not None and (
-            self.names is None or self.versions_by_name.keys() != set(self.names)
-        ):
+        names = None if self.names is None else set(self.names)
+        if names is not None and self.names is not None and len(self.names) != len(names):
+            raise ValueError("tool names must be unique")
+        if self.versions_by_name is not None and (names is None or self.versions_by_name.keys() != names):
             raise ValueError("tool version keys must match known tool names")
         return self
 
@@ -141,10 +142,25 @@ class Experiment(Record):
         sealed = self.plan_closed_at is not None
         if any((value is not None) != sealed for value in (self.plan_manifest_ref, self.planned_run_count)):
             raise ValueError("plan reference, count and closure time must be provided together")
-        if self.status in (ExperimentStatus.RUNNING, ExperimentStatus.COMPLETED) and not sealed:
-            raise ValueError("running or completed experiment requires a sealed plan")
+        needs_start = self.status in (
+            ExperimentStatus.RUNNING,
+            ExperimentStatus.COMPLETED,
+            ExperimentStatus.FAILED,
+            ExperimentStatus.TIMED_OUT,
+        )
+        if needs_start and not sealed:
+            raise ValueError("experiment state requires a sealed plan")
         if self.status == ExperimentStatus.DRAFT and sealed:
             raise ValueError("a draft experiment cannot already be sealed")
+        if self.status == ExperimentStatus.CANCELLED and sealed != (self.started_at is not None):
+            raise ValueError("a cancelled experiment must be either unsealed and unstarted or sealed and started")
+        if self.plan_closed_at is not None:
+            if self.plan_closed_at < self.created_at:
+                raise ValueError("plan_closed_at precedes creation")
+            if self.started_at is not None and self.started_at < self.plan_closed_at:
+                raise ValueError("started_at precedes plan closure")
+        if self.planned_run_count is not None and self.total_run_count > self.planned_run_count:
+            raise ValueError("total run count exceeds sealed plan count")
         terminal_count = (
             self.succeeded_run_count + self.failed_run_count + self.cancelled_run_count + self.timed_out_run_count
         )
@@ -159,7 +175,7 @@ class Experiment(Record):
             self.started_at,
             self.finished_at,
             pending=self.status == ExperimentStatus.DRAFT,
-            needs_start=self.status in (ExperimentStatus.RUNNING, ExperimentStatus.COMPLETED),
+            needs_start=needs_start,
             terminal=self.status not in (ExperimentStatus.DRAFT, ExperimentStatus.RUNNING),
         )
         return self
