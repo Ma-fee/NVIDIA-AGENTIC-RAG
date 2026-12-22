@@ -53,6 +53,9 @@ dependencies = [
     "aiofiles>=23.0.0",
     "python-multipart>=0.0.27,<0.1",
     "knowledge-layer[all]",
+    "data-designer>=1.2.0",
+    "nemo-fabric>=0.9.0a20261221",
+    "ragas>=0.4.4",
     # CVE version floors for transitive dependencies
     "mcp>=1.28.1,<2",
     "pillow>=12.3.0,<13",
