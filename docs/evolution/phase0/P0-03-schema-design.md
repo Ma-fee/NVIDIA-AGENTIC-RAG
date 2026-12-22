@@ -9,13 +9,11 @@ SPDX-License-Identifier: Apache-2.0
 
 R3：由独立 Publisher 统一管理不可变 Artifact 的摘要；删除业务表重复摘要和请求摘要；使用 UUID 幂等键及不可变创建字段比较；保留 R2 执行、隔离和迁移决策。§18–21 为精简与实施契约。本次仅修改设计，未实现。
 
-R2 变更：冻结独立 Evolution Publisher、自有 Eval Runner（复用 NAT 执行与评估组件）、Relay handle 首选 / subscriber 补偿、启动前封存不可变计划、scope 复合外键、独立 Core 版本迁移。只验证源码与本机安装接口；未实现或运行系统。R1 变更摘要如下。
-
-变更摘要：Run 增加安全输入/输出引用与版本化结果哈希，成功必须以最终业务结果持久化为依据；Experiment 用 COMPLETED 表达协调完成并增加可重算统计；Evaluation 允许无总分及多维、分类和通过/不通过指标；明确实验计划快照与运行实际快照的差异及来源；将 Relay 根关联、事件完整性和 ATOF 导出分为独立观测。本次仅修订设计，未实现或执行迁移。
+承袭 R2 的独立 Evolution Publisher、Eval Runner、Relay handle 首选、启动前封存计划、scope 复合外键和独立迁移；承袭 R1 对实验完成、无总分 Evaluation、运行快照及轨迹观测的区分。R1 曾提出独立结果摘要，R3 已取消，以 Publisher 的 `ArtifactRef.digest` 为准。未实现或执行迁移。
 
 ## 1. Architecture Overview
 
-**状态：设计提案，待评审，不是现有实现。** 基线为本地 Linux 工作区 `develop` / `951a1a1114e9818073ddbe2a5fdbfa824751f4d3`。R2 审查时 HEAD 为 `f66e4a4`（R1 文档提交）；先读了 [P0-01](P0-01-audit.md)、[P0-02](P0-02-dataflow-audit.md) 和 [AGENTS.md](../../../AGENTS.md)，再按下文列出的入口复核源码。本地已安装 NAT core/eval 1.8.0、NeMo Relay 0.8.0、DeepAgents 0.7.7、LangGraph 1.2.11、Pydantic 2.13.4、SQLAlchemy 2.0.50；现有未提交根锁解析的 Pydantic 为 2.14.4，不将其当成已验证运行时。设计使用 Pydantic v2 和 SQLAlchemy Core 2.0 的已有接口，不新增依赖。
+**状态：设计提案，待评审，不是现有实现。** 基线为本地 Linux 工作区 `develop` / `951a1a1114e9818073ddbe2a5fdbfa824751f4d3`。R2 审查时 HEAD 为 `f66e4a4`（R1 文档提交）；先读了 [P0-01](P0-01-audit.md)、[P0-02](P0-02-dataflow-audit.md) 和 [AGENTS.md](../../../AGENTS.md)，再按下文列出的入口复核源码。本地已安装 NAT core/eval 1.8.0、NeMo Relay 0.8.0、DeepAgents 0.7.7、LangGraph 1.2.11、Pydantic 2.13.4、SQLAlchemy 2.0.50；审计时根锁解析的 Pydantic 为 2.14.4，不将其当成已验证运行时。设计使用 Pydantic v2 和 SQLAlchemy Core 2.0 的已有接口，不新增依赖。
 
 Evolution 只负责业务身份、状态、评分和外部结果引用。Agent 执行仍由现有 NAT/DeepAgents/LangChain/LangGraph 完成，Job 状态和输出仍归 NAT JobStore/API，原始 trace 仍归 Relay，原始评测批次输出仍归 NAT Eval。既不复制 `job_events`、Relay Event 或 checkpoint，也不修改这些表、NAT JobStore 或 API 契约。普通 PDF 上传、Sandbox Artifact 和 Evolution Publisher 各自保留读取与授权边界；R2 选择独立 Publisher（§15.1）。无 MLflow、Temporal、Alembic 或新任务调度框架。本文件只定义设计边界；大改动先评审，未来代码遵守 repo 范围、Ruff、最窄测试与 DCO 规范。
 
@@ -104,7 +102,7 @@ NAT 数据集处理 `SP/nat/plugins/eval/dataset_handler/dataset_handler.py:94�
 | datasets | UQ `(scope_id,name,version)`；索引 `(scope_id,status,created_at)`；CHECK `sample_count >= 0`、状态/来源枚举、`retired_at` 仅在 RETIRED 且该状态必填。名称/version 冲突不修改旧版本，按 §19 比较不可变创建字段及 manifest 引用。 |
 | tasks | UQ `(dataset_id,source_item_id)`、`(scope_id,request_key)`（对于数据集导入命令键为 SQL NULL，可有多行）；索引 `(scope_id,created_at)`；CHECK dataset/source item 同空，dataset 非空时 request_key 为空，dataset 为空时 request_key 必填；task type 枚举。 |
 | experiments | UQ `(scope_id,request_key)`；索引 `(dataset_id)`、`(scope_id,status,created_at)`；CHECK 状态枚举；六个计数和 `stats_version` 非负，四类终态计数之和 `<= total_run_count`；`plan_manifest_ref`、`planned_run_count`、`plan_closed_at` 三列全空或全非空；非空时 count > 0，RUNNING/COMPLETED 必须已封存；COMPLETED 必须已封存且 `total_run_count=planned_run_count`、四类 Run 终态数之和等于总数；终态时间和时间顺序见下。统计与来源一致性及计划封存通过事务保证，不声称 CHECK 单独能做到。 |
-| runs | UQ `(scope_id,request_key)`、`(scope_id,series_id,attempt)`；复合候选键和外键见下。索引 `(scope_id,retry_of_run_id,task_id,series_id)`、`(task_id,created_at)`、`(experiment_id,status,created_at)`、`(scope_id,job_system,job_id)`、`(scope_id,relay_root_uuid)`、`(status,dispatch_status,dispatch_updated_at)`。CHECK 首次 `attempt=1 AND retry_of_run_id IS NULL AND series_id=run_id`，否则 `attempt>1 AND retry_of_run_id IS NOT NULL AND retry_of_run_id<>run_id`；`version_counter>=0`、`event_count IS NULL OR event_count>=0`、状态/dispatch/format 及三种轨迹观测枚举；`status <> 'SUCCEEDED' OR output_ref IS NOT NULL`。该 CHECK 只确保列非空，引用形状、结果真实提交、归属及 Publisher digest 匹配必须在受控服务验证。同步要求 `dispatch_status/dispatch_updated_at` 为空，异步要求 `dispatch_status` 与 `dispatch_updated_at` 必填；`job_system` 在确认异步绑定后必填，`job_id` 在尚未获分配时允许为空，二者同空或以后逐步补齐，不要求 job_id 在初始 Run 就存在。`relay_root_uuid` 可空且非唯一，不依赖外部 ID 的全局唯一性。 |
+| runs | UQ `(scope_id,request_key)`、`(scope_id,series_id,attempt)`；复合候选键和外键见下。索引 `(scope_id,retry_of_run_id,task_id,series_id)`、`(task_id,created_at)`、`(experiment_id,status,created_at)`、`(scope_id,job_system,job_id)`、`(scope_id,relay_root_uuid)`、`(status,dispatch_status,dispatch_updated_at)`。CHECK 首次 `attempt=1 AND retry_of_run_id IS NULL AND series_id=run_id`，否则 `attempt>1 AND retry_of_run_id IS NOT NULL AND retry_of_run_id<>run_id`；`version_counter>=0`、`event_count IS NULL OR event_count>=0`、状态/dispatch/format 及三种轨迹观测枚举；`status <> 'SUCCEEDED' OR output_ref IS NOT NULL`。该 CHECK 只确保列非空，引用形状、结果真实提交、归属及 Publisher digest 匹配必须在受控服务验证。同步要求 `dispatch_status/dispatch_updated_at` 为空，异步要求 `dispatch_status` 与 `dispatch_updated_at` 必填；`job_system` 与 `job_id` 在异步提交确认前可均为 NULL；绑定 Job 时须在同次事务同时写入二者，绑定后均非空且不可改变；同步 Run 的二者均为 NULL。`relay_root_uuid` 可空且非唯一，不依赖外部 ID 的全局唯一性。 |
 | evaluations | UQ `(run_id,request_key)`；索引 `(run_id,evaluator_name,evaluator_version)`、`(scope_id,status,created_at)`；CHECK 状态枚举；仅 SUCCEEDED 可有非空 `overall_score`/`passed`，但 SUCCEEDED 的两者**均可为 NULL**；FAILED 要求 `error_type`。`metric_details` 的尺度/版本与联合类型由 Pydantic 校验。不对 `(run_id,evaluator_name,evaluator_version)` 唯一。 |
 
 适用于实验/Run/Evaluation 的 CHECK：`started_at` 若有则 `>= created_at`；RUNNING、Run/Evaluation 的 SUCCEEDED 及 Experiment 的 COMPLETED 必有 `started_at`，待开始状态不得有 `started_at`；`finished_at` 当且仅当该对象业务终态必填，且 `>= coalesce(started_at,created_at)`。Run FAILED/TIMED_OUT 要有 `error_type`。轨迹 `root_link_status=LINKED` 必须有 root UUID；`UNKNOWN` 必须无 root UUID，`CONFLICT` 保留已有 root UUID；`atof_export_status=EXPORTED` 仅当 format 为 ATOF_JSONL 且 URI、root UUID、exported_at 非空；导出成功**不证明事件完整**，不要求 event_count。轨迹时间只在两端都有时检查顺序。约束以显式 `IS NULL` / `IS NOT NULL` 写，避免 SQL UNKNOWN 绕过必填条件。
@@ -198,20 +196,20 @@ erDiagram
 | Run | `PENDING → RUNNING → SUCCEEDED / FAILED / CANCELLED / TIMED_OUT`；显式取消/超时可允许 `PENDING → CANCELLED / TIMED_OUT`。只有启动成功才进入 RUNNING；worker 预检查/排队失败可 PENDING→FAILED 并保留直接失败原因，不能伪造已运行。 |
 | Evaluation | `PENDING → RUNNING → SUCCEEDED / FAILED / CANCELLED / TIMED_OUT`；执行前可 `PENDING → FAILED / CANCELLED / TIMED_OUT`。SUCCEEDED 仅表示评估执行完成，不要求总分或全部 metric 通过；非关键分项 ERROR 是否可共存由版本化评估策略决定。不存在 PARTIAL_SUCCESS；失败与 0 分分开表示。 |
 
-**计划封存与统计快照。** 实验只在未封存的 DRAFT 登记 Run，封存并转 RUNNING 前不派发。按 §16 的独立不可变 manifest 验证 Run 清单逐项相等而非仅等数量；封存事务写入引用、摘要、版本、`plan_closed_at`、`planned_run_count` 并转 RUNNING。拒绝空计划；封存后不增删、更换已登记 Run，失败重试进入新的后续 Experiment（或无 Experiment 时沿用独立 Run 重试）。实验取消/超时请求子 Run 停止，不直接宣称子 Run 已退出；子 Run 依据自身证据更新。只有已封存、清单一致且所有计划 Run 达终态才 CAS 为 COMPLETED。
+**计划封存与统计快照。** 实验只在未封存的 DRAFT 登记 Run，封存并转 RUNNING 前不派发。按 §16 的独立不可变 manifest 验证 Run 清单逐项相等而非仅等数量；封存事务写入经 Publisher 验证的 `plan_manifest_ref`（其中包含摘要与不可变版本）、`plan_closed_at`、`planned_run_count` 并转 RUNNING；不另写摘要或版本列。拒绝空计划；封存后不增删、更换已登记 Run，失败重试进入新的后续 Experiment（或无 Experiment 时沿用独立 Run 重试）。实验取消/超时请求子 Run 停止，不直接宣称子 Run 已退出；子 Run 依据自身证据更新。只有已封存、清单一致且所有计划 Run 达终态才 CAS 为 COMPLETED。
 
 统计快照在同一 Experiment 作用域内按**行**重算，不做事件增量：`total_run_count` 为已登记 Run 行数（含 PENDING/RUNNING、每次 retry/rep 均单独计数）；`succeeded_run_count`、`failed_run_count`、`cancelled_run_count`、`timed_out_run_count` 分别统计对应业务终态行。`evaluation_completed_count` 统计这些 Run 关联的 `status=SUCCEEDED` Evaluation **记录数**，同一 Run 多次成功评价分别计数；FAILED/CANCELLED/TIMED_OUT 评价不计入，评估是否通过、总分是否为空均不影响该数。Run 结束与评估完成时间不同，`evaluation_completed_count` 可在 Experiment COMPLETED 后继续增长，实验业务状态和 `finished_at` 不变；实验完成不等待评估完成。所有写入含创建 Run、终态变化、创建/终结 Evaluation、封存计划与统计重算都必须先在同一 DB 事务获得同一 Experiment 行的串行写入权：跨方言以条件 `UPDATE ... SET stats_version = stats_version + 1 WHERE experiment_id = :id AND stats_version = :expected` 获取写锁，冲突/SQLite busy 回滚重试后重新读取；随后执行子行变更，并在同一事务以一致视图 `COUNT` 重算并替换六个统计值，最后一起提交；纯重算只执行 COUNT 和替换。封存与 Run 创建使用同一锁并重新检查 `plan_closed_at IS NULL`；COMPLETED 前在锁内重算、核对所有 Run 终态，避免并发漏计。`stats_version` 为并发令牌，不是事件数；重算同一结果不会重复加计，重放只重算/返回原结果。不得只用未串行化的异步 COUNT 覆盖较新的快照；外部组件无法参与时，该保证尚未实现，须先完成接入测试。
 
 同步 Run 的 `dispatch_status` 为 `NULL`；异步 Run 的非业务投递枚举为 `PENDING → ENQUEUED | NOT_APPLIED`：`PENDING` 表示已登记但入队未确认，`ENQUEUED` 表示已有调度接收证据并保留，`NOT_APPLIED` 表示已确认未入队。它不能把 `NOT_APPLIED` 当作业务终态，也不能把 `ENQUEUED` 当 Started；未知入队结果保持 PENDING 并对账。只有受权执行器收到可核验启动证据才写 RUNNING；调用 API 的 202/提交成功不是 Run 成功。同步执行器可直接按执行租约完成 PENDING→RUNNING。
 
 - 允许显式有原因/鉴权的人工补偿，但不在正常 API 直接把终态改回 RUNNING；凡需要重新执行都用新 Run，设置 `retry_of_run_id`、继承 series 和 attempt。重试只从 FAILED / TIMED_OUT / CANCELLED（包含确认没有启动过的 cancelled）派生。SUCCEEDED Run 的重新评分使用新的 Evaluation，不重跑 Agent；确需重新执行相同任务时新建独立 Run/series 与请求键，不标记成故障重试。让取消中的任务进入终态须 worker 确认退出；取消请求本身不是退出证据。
-- 每个业务写入携带 `(from_status, to_status, version_counter)`，同一事务用条件 `WHERE run_id=? AND status=? AND version_counter=?` 更新且影响 1 行才成功，随后递增版本并写状态时间。从 RUNNING 转为终态必须保留原来 `started_at` 并写 `finished_at`；业务终态仅保持终态或同值重放；先到终态后再到 RUNNING/其他终态是冲突/迟到 info，不覆盖。异常和取消需要执行结果/退出证据；DB 写入冲突通过重读处理，不当作 Agent 失败。
+- Run 状态写携带 `(from_status, to_status, version_counter)`，同一事务按 `run_id/status/version_counter` 条件更新并递增版本；Experiment 在 `stats_version` 串行锁内按旧状态更新；Evaluation 没有版本列，以 `evaluation_id` 与旧状态条件更新，终态不可重开，重复终态须比较已提交结果。只有影响 1 行或确认同值重放才成功。从 RUNNING 转为终态必须保留原来 `started_at` 并写 `finished_at`；业务终态仅保持终态或同值重放；先到终态后再到 RUNNING/其他终态是冲突/迟到 info，不覆盖。异常和取消需要执行结果/退出证据；DB 写入冲突通过重读处理，不当作 Agent 失败。
 - Trajectory 有三个**正交**的观测：`root_link_status = UNKNOWN | LINKED | CONFLICT`；`event_completeness = UNKNOWN | PARTIAL | COMPLETE`；`atof_export_status = NOT_CONFIGURED | UNKNOWN | PENDING | EXPORTED | FAILED`。初始分别 UNKNOWN、UNKNOWN、按配置 NOT_CONFIGURED 或 UNKNOWN；仅可信 root 绑定得 LINKED，冲突保留原 root 并标 CONFLICT；只有具备受定义采集边界和完整性证据才可标 COMPLETE，start/end 或计数不能单独证明；只有 ATOF sink 的可信确认才能标 EXPORTED，不能从 subscriber 见过事件推断。OTLP 可有 trace_format/URI，但 ATOF 状态仍按 ATOF 实际配置/观测，不代替 OTLP 导出状态。迟到的可靠证据可改善未知/部分状态；重复与过时更新不抹除已确认事实，冲突/修复须审计。任何轨迹更新均不得修改 Run 业务状态。
 - 幂等终止写：先确认外部业务结果提交，再在 Evolution 单库事务同时写入已验证不可变 `output_ref` 和 Run 成功状态；外部提交与该事务不假装原子。随后 best-effort 回填轨迹引用；回调在后台重试，不阻塞 subscriber。重复 trace 或两不同 root 争抢一个 Run 时保留第一个可信关联、标冲突并告警（仅标识/安全错误摘要），禁止覆盖抢绑；旧值修复需受审计命令。
 
 ## 7. NAT Adapter Interface
 
-以下为**拟议** `deep_researcher_agent.evolution.adapters.nat.NatEvolutionAdapter` 类型签名，不创建真实实现；建议以 `typing.Protocol`, `dataclass(frozen=True, slots=True)`, `collections.abc`、异步方法为主，避免依赖 NAT 内部私有对象。持久端口 `EvolutionStore` 后续用 Core 实现，下列对象是协议，不是输出代码。Pydantic 模型是 API 边界；请求上下文是只含已授权 canonical ID 的可序列化对象。
+以下为**拟议** `deep_researcher_agent.evolution.adapters.nat.NatEvolutionAdapter` 类型签名，不创建真实实现；建议以 `typing.Protocol`, `dataclass(frozen=True, slots=True)`, `collections.abc`、异步方法为主，避免依赖 NAT 内部私有对象。持久端口 `EvolutionStore` 后续用 Core 实现，下列对象是协议，不是输出代码。Pydantic 模型是 API 边界；请求上下文是只含已授权 canonical ID 的可序列化对象。下列 `RunStart.context` 是可信服务内部上下文，`run_id` 由服务端预分配并持久交付/记录，不允许外部请求任意指定；服务端必须在可能丢失响应前持久化恢复所需映射。
 
 ```python
 @dataclass(frozen=True, slots=True)
@@ -224,7 +222,7 @@ class EvolutionContext:
 @dataclass(frozen=True, slots=True)
 class RunStart:
     context: EvolutionContext
-    execution_mode: Literal["sync", "async_job"]
+    execution_mode: Literal["SYNC", "ASYNC_JOB"]
     request_key: UUID
     retry_of_run_id: UUID | None = None
     input_ref: ArtifactRef | None = None
@@ -261,7 +259,7 @@ class NatEvolutionAdapter(Protocol):
 
 `create_run` 先在一个事务解析/建 Task（新交互）、登记 Run/幂等键并提交 PENDING；`execute` **不创建第二业务 Run**，按已提交记录/执行租约调用 `workflow_scope(..., metadata=whitelist(...))` 或既有 `run_workflow(...)` 包住原操作，并把原操作的参数与返回值原样传递。`operation` 可以包 `session.run(...)/runner.result()` 或 worker `_execute_agent`，但**不能仅包 graph 返回**：最终成功以现有异常/取消/明确结果与产物持久化状态判定，执行期只写 RUNNING 启动观测；完成由上层持久化结果与终止分支确认，graph 返回不等于业务提交成功（`A/deep_researcher/agent.py:342–439`；`API/jobs/runner.py:994–1138`）。业务失败保留原异常传播，不吞掉、不重试原业务操作。同步适合按 prompt 返回的应用边界；async worker 是独立生命周期，不能以 submit HTTP 协程结束判断同步 Run。`record_run` 接受处理后的业务观察并做 CAS；执行状态与 trace 分别审核，记录缺失/冲突显式返回。
 
-`handoff_to_dask` 显式复制/校验 ID 为普通 JSON 可序列化字段，随原 `job_args` 或独立可选参数传递，**不使用 ContextVar 作为跨界载体、不修改 NAT JobStore 对象或从全局读 Run**。worker 在业务执行前调用 `record_run`/受控执行租约建立 ENQUEUED→RUNNING 的证据，再注入 metadata。调用前落库/后 enqueue 不能原子：先提交 create，再入队；入队明确失败则记录 NOT_APPLIED，结果不明则 reconciler 查原 job/dispatch 证据，不可盲目再创建/再执行。`request_key` 只是幂等 lookup；未知 job ID 需有幂等 dispatch token 或安全补偿，不能把所有 5xx 当未送达。worker 取消、超时、会话续写、`workflow_run_id=job_id`、Dask ContextVar 的既有缺口由调用/观测明确，不重写它们的 ID 或 checkpoint；业务输入输出、Job 状态/输出与 `job_events` 仍归原系统。保持 `run_id` 与 Job ID 异名异义、允许 `job_id=NULL`。
+`handoff_to_dask` 显式复制/校验 ID 为普通 JSON 可序列化字段，随原 `job_args` 或独立可选参数传递，**不使用 ContextVar 作为跨界载体、不修改 NAT JobStore 对象或从全局读 Run**。worker 在业务执行前调用 `record_run`/受控执行租约建立 ENQUEUED→RUNNING 的证据，再注入 metadata。调用前落库/后 enqueue 不能原子：先提交 create，再入队；入队明确失败则记录 NOT_APPLIED，结果不明则 reconciler 查原 job/dispatch 证据，不可盲目再创建/再执行。业务 `request_key` 用于按 §19 比较创建命令并查找已有记录；未知 job ID 需有幂等 dispatch token 或安全补偿，不能把所有 5xx 当未送达。worker 取消、超时、会话续写、`workflow_run_id=job_id`、Dask ContextVar 的既有缺口由调用/观测明确，不重写它们的 ID 或 checkpoint；业务输入输出、Job 状态/输出与 `job_events` 仍归原系统。保持 `run_id` 与 Job ID 异名异义、允许 `job_id=NULL`。
 
 C 的边界补充：NAT 数据集可注册 dataset loader，执行运行时对本地/远程执行没有通用 per-item before hook。`SP/nat/plugins/eval/runtime/evaluate.py:214–250` 在 `run_one` 读 `item` 后仅调用 `session.run(item.input_obj)`，故**分配 per-item Task/Run 和注入的时点必须在 Agent workflow 调用之前**。冻结自有 Evolution Eval Runner（§15.2）：在应用层取完整 item、绑定并封存，然后由 Runner 包裹 NAT session 调用并显式把白名单 ID 交给 Relay 根边界。保持 `item.input_obj` 原类型，不假定 NAT 会传播 `full_dataset_entry`。NAT CLI 不提供 Evolution 绑定保证；评分后补 ID 或改动 NAT 核心均不允许。
 
@@ -335,7 +333,7 @@ class EvaluationFailure(Protocol):  # 建议类型化原始异常/状态，不�
     safe_message: str | None
 ```
 
-**映射单位为 item：** NAT `EvalInput` 可包含多个 Run 的 items；适配器 `evaluate` 返回每个条目的独立 Evaluation，不把整批评分冒充一个 Run 的分数。`bindings` 必须与本次 EvalInput 的 item IDs 一一一致（NAT 故意保留重复 ID 时不隐式覆盖，要求 prepared ID 稳定唯一）；`record` 接受已有 EvalOutputLike 的各 item 结果并允许原始聚合对象/文件放安全结果引用。批量级开始/结束元数据在适配器自建结果文件或审计记录引用，原始 `<evaluator>_output.json` 按权限归档，不写入 Evolution 表已有字段之外的新列。`evaluate_item` 只评已存在的 Run；若该 Run 未由前置 NAT Adapter 登记，拒绝并记录缺失关联，不能自动建已成功执行。若评估器是逐项调用，可按该项调用原 evaluator 或构造单条 EvalInput，不改变它的计分规则；聚合 rerun 时仅登记新增评分 ID。evaluator 异常或取消，逐项保留已知结果并给未完成项状态 ERROR/CANCELLED（不编造 0 分）；只有服务可确认的终态才标 SUCCEEDED，无法确认的异常不得猜测退出。失败/取消后同一请求的重评使用新 Evaluation IDs/幂等键并记录版本，不覆盖失败旧记录。
+**映射单位为 item：** NAT `EvalInput` 可包含多个 Run 的 items；适配器 `evaluate` 返回每个条目的独立 Evaluation，不把整批评分冒充一个 Run 的分数。`bindings` 必须与本次 EvalInput 的 item IDs 一一一致（NAT 故意保留重复 ID 时不隐式覆盖，要求 prepared ID 稳定唯一）；`record` 接受已有 EvalOutputLike 的各 item 结果并允许原始聚合对象/文件放安全结果引用。批量级开始/结束元数据在适配器自建结果文件或审计记录引用，原始 `<evaluator>_output.json` 按权限归档，不写入 Evolution 表已有字段之外的新列。`evaluate_item` 只评已存在的 Run；若该 Run 未由前置 NAT Adapter 登记，拒绝并记录缺失关联，不能自动建已成功执行。若评估器是逐项调用，可按该项调用原 evaluator 或构造单条 EvalInput，不改变它的计分规则；聚合 rerun 时仅登记新增评分 ID。evaluator 异常或取消，逐项保留已知结果并给未完成项 Evaluation 状态 FAILED/CANCELLED（不编造 0 分）；分项错误用 MetricResult 的 ERROR；只有服务可确认的终态才标 SUCCEEDED，无法确认的异常不得猜测退出。失败/取消后同一请求的重评使用新 Evaluation IDs/幂等键并记录版本，不覆盖失败旧记录。
 
 `evaluate` 先检查请求、评估器身份与输入绑定，再在 DB CAS 建 PENDING/记 RUNNING（适当时复用已提交请求）。它调用原 evaluator 并返回/转换原协议，不改输出 id/分数/聚合规则；不重跑 Agent，也不能附加缺失的 Relay metadata。在 `EvalOutputLike` 是模型或 protocol 时用本地已安装的字段/getter 读取，不假定具体 class。run_id 永不从 full_dataset_entry 或评分器上下文拿。
 
@@ -349,7 +347,7 @@ class EvaluationFailure(Protocol):  # 建议类型化原始异常/状态，不�
 
 | 操作 | 顺序、事务和幂等 |
 |---|---|
-| Dataset Version | Publisher 先发布不可变原始对象及列出各对象 ArtifactRef 的 Dataset Manifest；一事务验证 manifest 并 INSERT dataset。`(scope,name,version)` 冲突按 §19 比较不可变创建字段与经验证的 manifest 内容，相同返回已有版本、不同拒绝；外部写入不与 DB 原子。 |
+| Dataset Version | Publisher 先发布不可变原始对象及列出各对象 ArtifactRef 的 Dataset Manifest；事务外先按不可变版本读取并验证 manifest 与所需权限；短事务内重新校验授权和引用绑定并 INSERT dataset，不在数据库事务中等待对象存储。`(scope,name,version)` 冲突按 §19 比较不可变创建字段与经验证的 manifest 内容，相同返回已有版本、不同拒绝；外部写入不与 DB 原子。 |
 | 创建 Task、Experiment 与 Run | 导入 Task 按 dataset/source item 唯一键并比较不可变字段；交互 Task、Experiment、Run 使用 UUID 请求键及 §19 的事务冲突比较。Experiment 先 DRAFT；Run 先 PENDING、异步 dispatch=PENDING，所需 input_ref 在创建前发布且绑定不变。相同创建命令返回原实体，不同命令冲突；不从键派生业务 ID，不重新执行。 |
 | Async submit + Dask | 提交前已提交 Evolution Run 绑定 request key。复用现有 NAT JobStore `submit_agent_job` 路径，预先确定 job_id 或拿到其返回后事务写 `job_system/job_id`；不把 JobStore 行复制到 Evolution。Adapter 在现有入队成功证据后 CAS/dispatch 标记 ENQUEUED；worker 在真正启动前声明/租用并写 RUNNING 证据。DB 入队前/后崩溃在 PENDING 可恢复，不自动新建 Run。 |
 | Run 结果与状态 | Publisher 发布最终结果并按不可变版本读回验证 `output_ref.digest`；异步路径另确认 JobStore 成功 CAS；之后才在 Evolution 事务内一起写 output_ref 和 SUCCEEDED。跨存储不原子：提交成功而 Evolution 更新失败可由具备同一版本、授权和业务提交证据的 reconciler 补写，不重跑 Agent；发布失败或提交结果未知时不得 SUCCEEDED。失败/取消/超时须依据相应证据；错误仅安全摘要。 |
@@ -430,7 +428,7 @@ class EvaluationFailure(Protocol):  # 建议类型化原始异常/状态，不�
 
 ---
 
-**R2 交接：** §15–17 的冻结候选覆盖 §14 中已裁定的实现选择；未证实的运行时事实及产品/部署策略仍须评审，不得把静态可行性当成实现或集成测试通过。交付后停止，不自动进入 P0-04。
+**审查证据与契约优先级：** §15 保留 R2 的源码事实；涉及协议字段、发布与幂等的现行规范以 §3–6、§18–21 的 R3 契约为准。未证实的运行时事实及产品/部署策略仍须评审，不得把静态可行性当成实现或集成测试通过。
 
 ## 15. Source Feasibility Verification
 
@@ -462,7 +460,7 @@ class EvaluationFailure(Protocol):  # 建议类型化原始异常/状态，不�
 | 不改 NAT 核心可靠性：**可行但尚未验证生产 parity** | `SP/nat/plugins/eval/runtime/builder.py:WorkflowEvalBuilder.from_config(config)` / `get_evaluator`；`SP/nat/builder/evaluator.py:EvaluatorInfo.evaluate_fn`；`DatasetHandler`、`EvalInput/Output` 和 `SessionManager` 可继续复用。 | 实现独立编排、取消/并发、结果转换及兼容 callback/export；版本/输出/资源管理存在差异风险；以固定 stub 比较 NAT CLI item 输出与自有 Runner，再故障/取消测试。 |
 | CLI 边界 | 原 `nat eval` 保留原本批次和评测能力，但没有可证明的前置 Evolution binding；新 Runner 选择复用现有 evaluator（不重做 NAT Eval），用显式绑定交给 EvaluationAdapter。 | 不修改 CLI，不宣称 CLI 输出可事后安全反推 Run；测试 CLI 结果无 binding 时拒绝导入为已跟踪 Evaluation。 |
 
-**最小 Runner 顺序：** 使用 loader/DatasetHandler 得到完整、经过 rep 处理的 EvalInput；逐项验证非空唯一 ID、授权、dataset/task 关系，预生成 Run UUID 和 binding；发布并封存 manifest（§16）；对每项先确认 Run，开启 Relay 外层根，再 `async with session_manager.session(...) as session` / `async with session.run(item.input_obj) as runner` / `await runner.result()`；按可配置并发处理取消和失败；发布/验证结果后写终态；保留 NAT 标准 EvalInput/Output 给已注册 evaluator，并将输出与原先的 binding 一一关联。重复评分仅新建 Evaluation，不触发 Agent 重跑。受控 mock 在无真实模型下测试；NAT workflow 提取 JSONPath、trajectory、usage/callback 与输出文件等 parity 须逐项实现或明确不支持，禁止宣称自动等同原 CLI。
+**最小 Runner 顺序：** 使用 loader/DatasetHandler 得到完整、经过 rep 处理的 EvalInput；逐项验证非空唯一 ID、授权、dataset/task 关系，预分配 Run UUID、业务请求键和 binding，在首次创建前持久保存于受控批次清单；登记 Run 行，发布并封存 manifest（§16）；对每项先确认 Run，开启 Relay 外层根，再 `async with session_manager.session(...) as session` / `async with session.run(item.input_obj) as runner` / `await runner.result()`；按可配置并发处理取消和失败；发布/验证结果后写终态；保留 NAT 标准 EvalInput/Output 给已注册 evaluator，并将输出与原先的 binding 一一关联。重复评分仅新建 Evaluation，不触发 Agent 重跑。受控 mock 在无真实模型下测试；NAT workflow 提取 JSONPath、trajectory、usage/callback 与输出文件等 parity 须逐项实现或明确不支持，禁止宣称自动等同原 CLI。
 
 ### 15.3 Relay root 与 exporter
 
@@ -486,9 +484,9 @@ class EvaluationFailure(Protocol):  # 建议类型化原始异常/状态，不�
 
 以下为本轮静态审查后**冻结候选**，仍需架构评审；不代表代码、基础设施或运行验证已存在。
 
-1. **Publisher。** 独立 Publisher 的 `publish(scope_id, purpose, request_key, content, media_type, content_encoding) -> ArtifactRef`、`open_verified(scope_id, authorized_owner, ref) -> bytes` 仅接受受控流/字节，不接受调用方摘要。按已授权的 Dataset/Task/Experiment/Run/Evaluation 行与 scope 解析引用；发布前使用已验证主体与受限 purpose 授权。后端必须实现唯一发布槽位的原子条件创建、不可变版本读取和保留保护，否则 fail closed；对象与 DB 不原子。按 §18 安全对账，不盲删、不重跑 Agent。旧 Sandbox 表不满足该契约。
-2. **Manifest 精确定义。** 在 DRAFT 生成独立、不可变的 `PlanManifestV1`，字段 `schema_version='1'`, `scope_id`, `experiment_id`, `dataset_id|null`, `entries`；每项包含预分配 `run_id`, `task_id`, `series_id`, `attempt`, `retry_of_run_id|null`, `eval_item_id`（非 Eval 可用独立 plan item ID）、`rep_index`。ID 为规范小写 UUID，条目按 `run_id` 排序；run_id 与 item ID 各唯一，包含非空 entries；不得含正文/秘密。序列化按固定的 UTF-8 JSON 配置（排序键、拒绝重复键及非有限数、无额外空格）生成实际发布字节；完整性只使用 Publisher 返回的 `plan_manifest_ref.digest`，不额外计算业务摘要。
-3. **封存与重试。** 先发布、授权读取并通过 Publisher 验证 manifest 引用；获取 Experiment 事务串行权，重新读取已登记 Run，以 `(run_id,task_id,series_id,attempt,retry_of_run_id)` 与 manifest 条目做完整集合等值比对，逐项检查 scope/dataset/唯一 item binding；item→run 映射以不可变 manifest 为权威。全部通过才原子写 plan_manifest_ref、count、封存时间并转 RUNNING；验证及提交间 Publisher 必须确保存储版本不可变且留存，失败则保持 DRAFT（可能有受控孤儿）。封存后禁止新增/删除/替换 Run；需要重试则后续 Experiment 的 manifest 包含新 Run 与老 parent ID，保留旧结果；同 scope/task/series、父终态及 attempt 连续由 §4 约束和事务共同保证。空计划不允许。该设计不需要第六张业务表；manifest 的可用性、版本不可变和 scope 保护是先决条件。
+1. **Publisher。** 独立 Publisher 的 `publish(scope_id, purpose, publication_key, content, media_type, content_encoding) -> ArtifactRef`、`open_verified(scope_id, authorized_owner, ref) -> bytes` 仅接受受控流/字节，不接受调用方摘要。按已授权的 Dataset/Task/Experiment/Run/Evaluation 行与 scope 解析引用；发布前使用已验证主体与受限 purpose 授权。后端必须实现唯一发布槽位的原子条件创建、不可变版本读取和保留保护，否则 fail closed；对象与 DB 不原子。按 §18 安全对账，不盲删、不重跑 Agent。旧 Sandbox 表不满足该契约。
+2. **Manifest 精确定义。** 在 DRAFT 生成独立、不可变的 `PlanManifestV1`，字段 `schema_version='1'`, `scope_id`, `experiment_id`, `dataset_id|null`, `entries`；每项包含预分配 `run_id`, `request_key`, `task_id`, `series_id`, `attempt`, `retry_of_run_id|null`, `eval_item_id`（非 Eval 可用独立 plan item ID）、`rep_index`。ID 和请求键使用规范小写 UUIDv4，条目按 `run_id` 排序；run_id、request_key 与 item ID 各唯一，包含非空 entries；不得含正文/秘密。序列化按固定的 UTF-8 JSON 配置（排序键、拒绝重复键及非有限数、无额外空格）生成实际发布字节；完整性只使用 Publisher 返回的 `plan_manifest_ref.digest`，不额外计算业务摘要。
+3. **封存与重试。** 先发布、授权读取并通过 Publisher 验证 manifest 引用；获取 Experiment 事务串行权，重新读取已登记 Run，以 `(run_id,request_key,task_id,series_id,attempt,retry_of_run_id)` 与 manifest 条目做完整集合等值比对，逐项检查 scope/dataset/唯一 item binding；item→run 映射以不可变 manifest 为权威。全部通过才原子写 plan_manifest_ref、count、封存时间并转 RUNNING；验证及提交间 Publisher 必须确保存储版本不可变且留存，失败则保持 DRAFT（可能有受控孤儿）。封存后禁止新增/删除/替换 Run；需要重试则后续 Experiment 的 manifest 包含新 Run 与老 parent ID，保留旧结果；同 scope/task/series、父终态及 attempt 连续由 §4 约束和事务共同保证。空计划不允许。该设计不需要第六张业务表；manifest 的可用性、版本不可变和 scope 保护是先决条件。
 4. **Eval Runner 与 Relay。** 不 monkey patch NAT；不重写 evaluator。新 Runner 在 `session.run` 前构造 binding 和根 metadata，严格 per-item 与 rep，随后复用 NAT SessionManager、dataset/evaluator/output 协议；仅自有 Runner 承诺 Evolution 关联，原 NAT CLI 不承诺。handle 回填为首选，subscriber 为备选；三种 trace 状态独立。生产启用须通过 NAT 1.8.0 parity、作用域传播与 export 对账测试，否则 fail closed 或标 UNKNOWN，不得虚报。
 5. **迁移。** 在 Evolution 使用的同一数据库新增技术表 `evolution_schema_migrations(component, version, checksum, applied_at)`，主键 `(component,version)`，checksum 固定于已审阅版本；迁移版本含确定性 Core DDL/显式迁移函数，禁止修改已发布版本，顺序升级并检查缺号/未知未来版本/checksum 漂移。采用显式运维命令，应用进程只检查兼容版本并拒绝不匹配，不在普通请求自动 DDL。PostgreSQL 事务级 advisory lock 用 Evolution 独立锁域、同连接事务中执行 DDL 与记录版本；SQLite 独占/`BEGIN IMMEDIATE` 串行 writer、每连接启用 FK，在受支持的事务 DDL 操作内同事务执行及记录；必要的 SQLite table rebuild 在维护窗口、外键校验后提交，实测不具事务语义的步骤必须单独定义可恢复流程，不得宣称万能原子。失败回滚后重试；备份和前向修复优先，不自动 destructive downgrade。该元数据表是技术设施，不增加业务实体，不使用/更改 MCP migration 表或引入 Alembic。
 
@@ -503,7 +501,7 @@ class EvaluationFailure(Protocol):  # 建议类型化原始异常/状态，不�
 | Relay 关联 | `R/runtime.py:workflow_scope/_semantic_scope`；`SP/nemo_relay/subscribers.py:register`；`SP/nemo_relay/_native.pyi:ScopeHandle/ScopeEvent/AtofExporter` | 应用 root-observer 接入及进程级 subscriber；关闭、丢包和 stream timeout 风险 | synthetic handle/root metadata、两 worker、缺 root/乱序/重复、flush 无 ack 和独立 trace 三轴；不复制完整 event |
 | 部署及安全门禁 | `API/jobs/runner.py:_write_job_success_if_running_sync` 调用分支、`API/jobs/access.py:authorize_job_access`；现有 JobStore 不保证新结果引用 | 新执行边界/发布与权限接入，保持原 NAT JobStore/API/checkpoint 不变；auth-disabled 模式不能声称多租户强隔离 | Graph 成功但提交失败不得 Run 成功；scope principal 映射、无凭据日志、独立 retention、重放及丢失恢复；先通过架构安全评审再启用 |
 
-**执行门禁：** 仅实现经评审批准的子集；不以源码分析代替验证，不创建新的 Agent Framework/Trace Collector/调度系统，不更改 NAT/Relay/LangGraph 核心，不修改 JobStore/checkpoint 或重复保存 job_events/完整 Relay Event。依赖根 lock 与 MCP profile 的冲突另行处理，不属于本设计实现。R3 的精简与最终契约见下。
+**执行门禁：** 仅实现经评审批准的子集；不以源码分析代替验证，不创建新的 Agent Framework/Trace Collector/调度系统，不更改 NAT/Relay/LangGraph 核心，不修改 JobStore/checkpoint 或重复保存 job_events/完整 Relay Event。依赖兼容性另行处理，不属于本设计实现。R3 的精简与最终契约见下。
 
 ## 18. Hash Simplification
 
@@ -518,9 +516,13 @@ class EvaluationFailure(Protocol):  # 建议类型化原始异常/状态，不�
 
 **唯一摘要规范：** Publisher v1 对其接收并读取验证的**逻辑字节**计算 `sha256:` + SHA-256 的 64 位小写十六进制；不加业务域前缀，不按业务类型另算。压缩、加密在受控存储层透明还原后验证同一逻辑字节；格式/编码记录在 ref。生成结构化内容时由调用方确定字节编码，Publisher 不替调用方规范化 JSON；同一字节同一算法用于 Dataset 原文件、Dataset/Plan Manifest、Run 输入/输出、Evaluation 原始结果及附件。`sha256:` 既标识算法也选择集中版本化的 Publisher 校验实现；未来更换规则引入新算法标识/协议版本并保留旧校验器，不改变历史 ref，不增加业务表版本列。不得将 digest 作为 ID、授权凭据、业务版本或跨租户全局去重键。digest 可能泄露低熵内容，需与内容同等访问控制。
 
-**发布及未知提交对账（无额外业务表）：** 对 `(scope_id,purpose,request_key)` 在受控命名空间建立稳定对象槽位（不是 hash 或业务 ID）；首次写前服务端生成随机 artifact_id，后端以一次**原子条件创建**同时提交字节与受控元数据（artifact_id、媒体类型、编码），并能读取确切不可变版本。槽位按不可变写入且 retention 受保护；不允许另一个对象覆盖。并发重放读取获胜对象，验证元数据、逐字节内容和 Publisher 摘要后返回同一 ref；同槽不同字节或媒体属性返回冲突。条件写结果未知时读取该槽位和具体版本验证：已存在且匹配则返回，明确不存在后才以同槽条件重试；不可判定/无可靠 read-after-write 则保留 UNKNOWN 并对账，不报成功、不重跑 Agent。若后端不支持上述原子元数据、条件创建、一致读取或不可变版本，必须拒绝启用；不能假定当前 S3/SQL sandbox 适配器已满足。暂不自动删除孤儿；未来带审计的 GC 须保护正在发布/已被任何业务引用的版本。已签发 ref 在绑定业务行前也需临时发布授权，绑定后读取通过所属业务行及 scope 授权；旧 Job 清理不得触及 Evolution 对象/保留策略。
+**发布及未知提交对账（无额外业务表）：** 对 `(scope_id,purpose,publication_key)` 在受控命名空间建立稳定对象槽位（不是 hash 或业务 ID）；首次写前服务端生成随机 artifact_id，后端以一次**原子条件创建**同时提交字节与受控元数据（artifact_id、媒体类型、编码），并能读取确切不可变版本。槽位按不可变写入且 retention 受保护；不允许另一个对象覆盖。并发重放读取获胜对象，验证元数据、逐字节内容和 Publisher 摘要后返回同一 ref；同槽不同字节或媒体属性返回冲突。条件写结果未知时读取该槽位和具体版本验证：已存在且匹配则返回，明确不存在后才以同槽条件重试；不可判定/无可靠 read-after-write 则保留 UNKNOWN 并对账，不报成功、不重跑 Agent。若后端不支持上述原子元数据、条件创建、一致读取或不可变版本，必须拒绝启用；不能假定当前 S3/SQL sandbox 适配器已满足。暂不自动删除孤儿；未来带审计的 GC 须保护正在发布/已被任何业务引用的版本。已签发 ref 在绑定业务行前也需临时发布授权，绑定后读取通过所属业务行及 scope 授权；旧 Job 清理不得触及 Evolution 对象/保留策略。
 
-**引用位置：** Dataset `manifest_ref` 必填，manifest 包含原始文件各自 ref 与来源 item 映射；Experiment `plan_manifest_ref` 在封存后必填；Run `input_ref` 为可选创建输入、`output_ref` 成功时必填；Evaluation `result_ref` 是可选原始评测产物，业务附件用现有 `artifact_refs` 或 `evidence_refs`。每个 ref 的 artifact_id 是 Publisher 分配 UUID；immutable_version 是底层可读版本；digest 是内容校验值；Dataset `version` 是独立的业务版本；五者不可互换。Dataset 注册时可先分配 dataset_id 再发布其 manifest 并写行，失败不对外声称创建完成。
+**发布键生成与持久化。** `publication_key` 是一条发布意图的 UUIDv4，不是自动生成的临时重试参数或 artifact_id。发布前必须有可恢复的 `(scope_id, purpose, publication_key)` 及可恢复的原始字节/内容来源和媒体属性；不从内容摘要推导键。单个已存在的 Run 输出可复用该 Run 行的业务 `request_key` 作为发布键、固定 purpose=`run-output`；Experiment 计划可复用 Experiment 行的业务 `request_key`、固定 purpose=`experiment-plan`。两者均先提交所属行，再执行外部发布；不同 purpose 将相同 UUID 隔离。其它发布（Dataset 原文件/manifest、Run 输入、Evaluation 原始结果、附件）由调用方或受控导入/评测协调器为每个发布意图生成唯一 UUIDv4，并**在首次外部写入前**持久保存至已有的受权客户端持久清单或受控批次持久清单；同一 scope、purpose 下不得对不同对象复用键。Evaluation 的业务键仅保证每个 Run 内唯一，因此不能无条件直接作为 scope 级发布键；使用独立的持久化发布键。多文件/附件各有不同发布键。可在受控批次清单中登记待分配 Dataset ID、稳定数据来源及各发布键；清单自身可由调用方本地持久保存或由已有受权外部存储持久保存，但不能仅放内存，也不引入新业务表。若作为 Artifact 发布，该批次清单的发布键及内容必须先由调用方独立持久保存，不能循环依赖自身。
+
+**恢复边界。** 恢复器从上述所属行或受控批次清单读取相同槽位、字节来源及属性，然后按前述条件读取/验证/必要时重试；不能靠列举相似对象、重新生成 UUID、时间接近或仅凭 digest 猜测。若可信键或原始字节/可验证业务结果无法恢复，标记待人工对账/UNKNOWN，不声明发布成功、不重复执行 Agent。受控批次清单由实现方定义保留期、鉴权和崩溃恢复路径；无法提供这一前提的部署不得启用需要它的发布场景。首次请求若由服务代生成键，必须先持久交付给可恢复的调用方或持久清单，再允许写入；响应丢失也须能通过该持久记录找回。
+
+**引用位置：** Dataset `manifest_ref` 必填，manifest 包含原始文件各自 ref 与来源 item 映射；Experiment `plan_manifest_ref` 在封存后必填；Run `input_ref` 为可选创建输入、`output_ref` 成功时必填；Evaluation `result_ref` 是可选原始评测产物，业务附件仅在关联实体的既有 `artifact_refs` 或 `evidence_refs` 字段所支持的场景引用，不对不存在这些字段的实体隐含新增列。每个 ref 的 artifact_id 是 Publisher 分配 UUID；immutable_version 是底层可读版本；digest 是内容校验值；Dataset `version` 是独立的业务版本；五者不可互换。Dataset 注册时可先分配 dataset_id 再发布其 manifest 并写行，失败不对外声称创建完成。
 
 ## 19. Idempotency Contract
 
@@ -536,11 +538,11 @@ class EvaluationFailure(Protocol):  # 建议类型化原始异常/状态，不�
 | Run | `task_id, experiment_id, retry_of_run_id, execution_mode, input_ref`；`series_id/attempt` 仅由父记录服务端推导，初始任务及其 input 本身不可变。任何改变执行语义的 override 必须先固化为新的 Task/计划，或成为不可变输入 Artifact；不能让创建接口接受未记录的参数。 |
 | Evaluation | `run_id, evaluator_name, evaluator_version, evaluator_snapshot, judge_model`；评估对象固定为该 Run 的不可变输出，数据和期望值通过不可变 Task/Dataset 查询；只有可验证的 SUCCEEDED Run 输出可启动评分。 |
 
-字段采用经 Pydantic 校验后的结构化比较：UUID 规范值、时间 UTC、缺失默认和 null 由各 schema 固定（允许未知时明确作为值）、对象键序不影响比较、数组顺序有意义、布尔不等于数值；拒绝 NaN/重复键/超限。允许的有限数值比较规则必须在实现测试中固定，禁止把秘密、不可记录的输入或隐藏服务端 override 排除后仍声称请求等价；需要影响执行但不能持久化比较的字段应先发布为受控引用，或拒绝本协议请求。引用不能只比较调用者自报 digest，须经 Publisher 校验；不可读/不可授权时拒绝或返回可重试的无法验证，不猜同一。状态、结果、异步 job ID、轨迹及时间是创建后的观测，不参与比较。
+字段采用经 Pydantic 校验后的结构化比较：UUID 规范值、时间 UTC、缺失默认和 null 由各 schema 固定（允许未知时明确作为值）、对象键序不影响比较、数组顺序有意义、布尔不等于数值；拒绝 NaN/重复键/超限。有限数值在 schema 类型校验后按十进制数值比较（整数用十进制整数、浮点用 `Decimal(str(value))`，正负零相等，布尔严格独立），禁止把秘密、不可记录的输入或隐藏服务端 override 排除后仍声称请求等价；需要影响执行但不能持久化比较的字段应先发布为受控引用，或拒绝本协议请求。引用不能只比较调用者自报 digest，须经 Publisher 校验；不可读/不可授权时拒绝或返回可重试的无法验证，不猜同一。状态、结果、异步 job ID、轨迹及时间是创建后的观测，不参与比较。计划/评估快照中的 null 仅代表确定的“未提供”或可接受的未知；对于会影响执行却无法解析和比较的配置，不允许把两个 unknown 当作相等，须拒绝或保持待验证。
 
-**原子性与错误：** 鉴权→校验/解析创建字段→短事务尝试 INSERT；唯一约束竞争仅一个成功。若冲突则回滚该语句/事务，在新事务读取已提交赢家并做上述比较；赢家未提交/回滚导致未读到则有界重试。相同返回原 ID 和当前状态（包括终态，不重新入队）；不同返回明确 `IDEMPOTENCY_CONFLICT`（HTTP 映射可为 409，不回显敏感字段）。不因无匹配行就吞掉其他完整性错误。Run 在封存并发创建时还需先按 §6 串行锁住 Experiment 并再次校验计划未封存。此保证防重复记录，不保证跨 Dask/LLM 的 exactly-once。
+**原子性与错误：** 鉴权→校验/解析创建字段→短事务尝试 INSERT；唯一约束竞争仅一个成功。若冲突则回滚该语句/事务，在新事务读取已提交赢家并做上述比较；赢家未提交/回滚导致未读到则有界重试。相同返回原 ID 和当前状态（包括终态，不重新入队）；不同返回明确 `IDEMPOTENCY_CONFLICT`（HTTP 映射可为 409，不回显敏感字段）。不因无匹配行就吞掉其他完整性错误。已有键的重放先按 scope 找回、验证并比较原记录，即使 Experiment 已封存也返回相同记录；仅需要新建时才按 §6 串行锁住 Experiment，锁内再次检查键与计划未封存，再尝试 INSERT。此保证防重复记录，不保证跨 Dask/LLM 的 exactly-once。
 
-**失败与重试：** 网络或客户端超时重放同一键；确实需要新的执行尝试时使用新 UUID 请求键、新 Run、原 Run 的 `retry_of_run_id` 并遵循终态/attempt/后续 Experiment 规则。相同键复用即使原 Run 已 FAILED 也只返回原 Run；重复评分的新 Evaluation 使用新的键。NAT 每条 item/rep 的键在生成 Run 前持久保存在受控批次上下文/计划中并在故障后复用；不要从问题内容或 `_repN` 字符串猜测。
+**失败与重试：** 网络或客户端超时重放同一键；确实需要新的执行尝试时使用新 UUID 请求键、新 Run、原 Run 的 `retry_of_run_id` 并遵循终态/attempt/后续 Experiment 规则。相同键复用即使原 Run 已 FAILED 也只返回原 Run；重复评分的新 Evaluation 使用新的键。NAT 每条 item/rep 的键在创建 Run 前保存在上述受权客户端或受控批次持久清单中并在故障后复用；不要从问题内容或 `_repN` 字符串猜测。
 
 ## 20. Final Schema Review
 
@@ -558,8 +560,8 @@ class EvaluationFailure(Protocol):  # 建议类型化原始异常/状态，不�
 评审通过后按顺序实施，任何一项失败则不得声称整体完成：
 
 1. **Schema 与迁移：** 实现 §3/§4 的五表、scope 复合键和独立 Migration Manager；在 PostgreSQL 和 SQLite FK-on 验证空库、并发、失败恢复、版本不兼容及跨 scope 插入，绝不改 NAT/Job/Checkpoint 表。
-2. **统一 Publisher：** 实现 §18 发布/读取/对账；使用支持条件写与不可变版本的测试后端及生产能力探测，验证同槽并发、不同内容冲突、提交未知、读回损坏、跨 scope 拒绝、Job 清理后保留。实现受控 retention 和不盲删孤儿。
+2. **统一 Publisher：** 实现 §18 发布/读取/对账；使用支持条件写与不可变版本的测试后端及生产能力探测，验证发布键在首次写前持久化、进程崩溃/响应丢失后从所属行或批次清单恢复；验证多对象键隔离、同槽并发、不同内容冲突、提交未知、不可恢复字节的 UNKNOWN、读回损坏、跨 scope 拒绝、Job 清理后保留。实现受控 retention 和不盲删孤儿。
 3. **幂等与计划：** 实现 §19 唯一约束与类型化字段比较；测试不同键/相同键、并发唯一赢家、配置/输入微小变更冲突、无效引用、客户端超时、不同任务和 retry；实现 Dataset/Plan Manifest 发布、集合比对、非空封存与 1000 Run 混合终态统计。
 4. **运行及 Relay：** 通过应用边界、ScopeHandle 与 subscriber 备援注入白名单 ID；验证多 worker 与乱序丢失，轨迹与导出状态分离；Graph 成功但发布或 Job 提交失败时禁止 Run 成功。
 5. **Eval Runner：** 复用 NAT 1.8.0 的 SessionManager、DatasetHandler、Evaluator，不改 NAT、不 monkey patch；执行前 item/rep 绑定持久化，覆盖并发相同输入不同 item、复评不重跑、无总分成功、真实/异常零分，并验证 CLI parity/明确不支持项。
-6. **安全和发布门禁：** 敏感摘要和引用鉴权、禁止秘密/临时 URL、对象不可变与保留、无 Job 清理依赖、迁移恢复、可观察性和版本兼容须通过；依赖锁冲突另行处理。实际运行能力以实现和测试为准，本设计不授权自动进入 P0-04。
+6. **安全和发布门禁：** 敏感摘要和引用鉴权、禁止秘密/临时 URL、对象不可变与保留、无 Job 清理依赖、迁移恢复、可观察性和版本兼容须通过；依赖兼容性另行处理。实际运行能力以实现和测试为准，本设计不授权自动进入 P0-04。
