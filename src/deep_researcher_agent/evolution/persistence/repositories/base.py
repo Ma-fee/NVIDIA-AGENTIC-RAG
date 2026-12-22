@@ -10,6 +10,7 @@ from uuid import UUID
 from sqlalchemy.exc import IntegrityError
 
 from ...schemas.common import ArtifactRef
+from ...schemas.run import Run
 
 
 class RepositoryError(RuntimeError):
@@ -34,6 +35,32 @@ class InvalidStoredRecord(RepositoryError):
 
 class InvalidCreation(RepositoryError):
     """The requested initial state is not permitted."""
+
+
+class ConfigurationVerificationRequired(RepositoryError):
+    """Trusted upstream must establish that configuration unknowns are comparable."""
+
+
+class OperationDeferred(RepositoryError):
+    """Operation needs serialization and plan verification not implemented in this phase."""
+
+
+class InvalidRetry(RepositoryError):
+    """Retry parent is missing, invalid, not committed, or already has a successor."""
+
+
+class SeriesConflict(RepositoryError):
+    """A retry series and attempt already have a different Run."""
+
+
+@dataclass(frozen=True)
+class CommittedRetryParent:
+    """Trusted caller attests this exact parent was read after its transaction committed.
+
+    This assertion is not a proof mechanism and must not be accepted from API clients.
+    """
+
+    parent: Run
 
 
 @dataclass(frozen=True)

@@ -42,6 +42,21 @@ is implemented here. Dataset reference equivalence uses the verified digest, med
 and content encoding. A caller may need to read the existing record, end its transaction,
 verify its references, and retry in a new transaction.
 
+Experiment registration accepts only an empty `DRAFT`; the trusted caller must set
+`configuration_resolved=True` only when the creation configuration is comparable and
+no unresolved execution-affecting unknown is being treated as equal. This assertion is
+not safe to accept from an untrusted client. Existing Experiment and Run history can be
+read, including plan and trajectory projections. `bind_plan` and creation of a new Run
+belonging to an Experiment raise `OperationDeferred`: the required common Experiment
+lock, manifest-to-Run comparison, and statistics CAS are not implemented. Replaying an
+already-existing Run key does not create another Run. Standalone retries require a
+`CommittedRetryParent` assertion from trusted code that read the exact parent after its
+transaction committed; the repository rechecks its stored identity and retry state.
+The assertion itself is not a database commit proof and cannot be supplied by a client.
+The Dataset-active predicate is rechecked in the Experiment insert statement; this is
+not a general CAS or serialization protocol for concurrent lifecycle operations.
+SQLite requires version 3.35 or later for this insert's `RETURNING` clause.
+
 Composite foreign keys enforce the documented scope and retry relationships. They do
 **not** ensure that an Experiment and its Run's Task reference the same Dataset. A future
 trusted Repository must compare their dataset IDs, including null-to-null, in the same
