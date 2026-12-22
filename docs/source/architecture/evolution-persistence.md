@@ -5,72 +5,85 @@ SPDX-License-Identifier: Apache-2.0
 
 # Evolution persistence foundation
 
-Evolution's independent SQLAlchemy Core metadata defines five business tables and an
-`evolution_schema_migrations` technical table. It does not modify NAT, JobStore, Relay,
-or checkpoint tables. The repository layer is available to trusted application code;
-it does not expose an API, integrate with agents, or enforce user authorization itself.
+Evolution's SQLAlchemy Core metadata defines five business tables and an
+`evolution_schema_migrations` technical table. It does not modify NAT, JobStore,
+Relay, or checkpoint tables. This library exposes no API, authorization system,
+external execution, Publisher, or scheduler. It is for trusted application code;
+each scope must come from the authenticated authorization boundary.
 
-Schema upgrade is an **explicit operator action**, not part of a normal request or
-application startup. Configure a dedicated Evolution database URL securely and invoke
-`MigrationManager(database).upgrade()` using an explicitly owned `Database`. Before an
-application uses Evolution, `MigrationManager(database).check_compatible()` checks the
-registered version and checksum without applying DDL; an absent or incompatible schema
-raises an error. These methods do not replace deployment backup, permissions or review.
-There is no automatic downgrade.
+## Schema and transaction ownership
 
-PostgreSQL upgrades use an Evolution transaction-level advisory lock. SQLite upgrades
-acquire `BEGIN IMMEDIATE` before DDL and version registration; SQLite is intended for
-development and low-concurrency use, not multi-worker high availability. The migration
-and its version record share one transaction. The v1 checksum covers its frozen source
-files, which must remain readable by the migration manager. Never edit a released v1
-migration or its frozen schema source: implement subsequent changes as new migrations.
+Schema upgrades are an **explicit operator action**. Use
+`MigrationManager(database).upgrade()`; applications check compatibility with
+`check_compatible()` without applying DDL. PostgreSQL uses a transaction-level advisory
+lock; SQLite uses `BEGIN IMMEDIATE`. Never edit v1 migration or frozen schema sources;
+implement approved changes as new migrations. There is no automatic downgrade.
 
-All five repositories accept a caller-owned `TransactionSession`; they never
-commit, roll back, or create a connection. Each query is constrained by the supplied
-scope, which must already come from a trusted authorization boundary. The repositories
-provide no mutation or deletion operation. A unique-key race raises
-`ConcurrentCreateConflict`: the caller must roll back the transaction and decide whether
-to retry in a new transaction. This is not an exactly-once guarantee.
+All five repositories take a caller-owned `TransactionSession` and do not commit, roll
+back, create engines, or perform external I/O. Use `database.write_transaction()` for
+writes: SQLite obtains writer access with `BEGIN IMMEDIATE` before reading; PostgreSQL
+uses a normal transaction. Failed multi-statement write groups mark the session
+rollback-only, even if application code catches the exception. Unique-key races require
+rollback before any retry; never continue in an aborted PostgreSQL transaction. SQLite
+3.35 or later is required for `RETURNING`.
 
-Creating a record with ArtifactRefs requires an explicit `VerifiedReferences` assertion
-from a trusted caller. The caller must obtain authorization and validate the exact
-references for that scope outside the transaction, and keep those assertions valid for
-the operation. This object is not cryptographic evidence and must never be accepted from
-an untrusted API client. Replays require assertions for both incoming and previously
-stored references. Missing assertions fail closed; no Publisher or storage integration
-is implemented here. Dataset reference equivalence uses the verified digest, media type
-and content encoding. A caller may need to read the existing record, end its transaction,
-verify its references, and retry in a new transaction.
+## Registration and trusted evidence
 
-Experiment registration accepts only an empty `DRAFT`; the trusted caller must set
-`configuration_resolved=True` only when the creation configuration is comparable and
-no unresolved execution-affecting unknown is being treated as equal. This assertion is
-not safe to accept from an untrusted client. Existing Experiment and Run history can be
-read, including plan and trajectory projections. `bind_plan` and creation of a new Run
-belonging to an Experiment raise `OperationDeferred`: the required common Experiment
-lock, manifest-to-Run comparison, and statistics CAS are not implemented. Replaying an
-already-existing Run key does not create another Run. Standalone retries require a
-`CommittedRetryParent` assertion from trusted code that read the exact parent after its
-transaction committed; the repository rechecks its stored identity and retry state.
-The assertion itself is not a database commit proof and cannot be supplied by a client.
-The Dataset-active predicate is rechecked in the Experiment insert statement; this is
-not a general CAS or serialization protocol for concurrent lifecycle operations.
-SQLite requires version 3.35 or later for this insert's `RETURNING` clause.
+`atomic_create(database, callback)` owns short transactions and makes at most three
+attempts for recognized unique-key races, SQLite busy, or PostgreSQL serialization and
+deadlock errors. For version/series conflicts it makes at most one unchanged replay
+which can discover an already committed same-key winner. The callback must contain only
+database work, with stable IDs and request keys; never place model, Agent, Publisher,
+Relay, or JobStore calls inside it. A commit or connection failure is not retried:
+resolve an unknown outcome by querying the business key in a fresh transaction. This
+protects business records, not exactly-once external Agent execution.
 
-Use `RunRepository.create_standalone` to register independent Runs. Evaluation creation
-registers a `PENDING` record only for a standalone `SUCCEEDED` Run with a verified
-output reference and comparable evaluator configuration (`configuration_resolved=True`).
-It is idempotent per `(run_id, request_key)` and does not overwrite results. Historical
-Evaluations, including those linked through an Experiment Run, can be read and replayed.
-Replaying a historical Evaluation requires verification of the Run output and any
-stored artifact references, including metric evidence. New Experiment-linked
-Evaluations raise `OperationDeferred`; their registration and terminal transitions
-need the same Experiment statistics serialization protocol. `get_latest_successful`
-selects the newest successful Evaluation by finish time, regardless of score, across
-all evaluator names and versions on the given Run. Result and status writes are not
-implemented in this batch.
+Creating a record with ArtifactRefs requires a scope-bound `VerifiedReferences`
+assertion. Trusted code must authorize and verify the exact reference outside the
+transaction and preserve its validity for the operation. It is an assertion, not an
+authorization mechanism or a proof, and must never come from an untrusted client.
+Replays may require assertions for both incoming and stored references. Likewise,
+`configuration_resolved=True` is a trusted assertion that execution-affecting unknowns
+are not falsely treated as equal. Standalone retries require a `CommittedRetryParent`
+assertion for the exact parent read after its transaction committed; the repository
+rechecks the stored parent. None of these assertions perform external verification.
 
-Composite foreign keys enforce the documented scope and retry relationships. They do
-**not** ensure that an Experiment and its Run's Task reference the same Dataset. A future
-trusted Repository must compare their dataset IDs, including null-to-null, in the same
-transaction before writing; database constraints do not grant user authorization.
+## Plans, CAS and statistics
+
+To seal a plan, trusted code obtains the exact Publisher-verified immutable bytes
+outside the transaction and calls `VerifiedPlan.from_verified_bytes` with the matching
+reference and verification assertion. It validates the canonical `PlanManifestV1`
+structure and bytes but does **not** contact a Publisher or verify stored content.
+`bind_plan` checks the plan against each registered Run and its Task dataset in the same
+transaction. It compares run ID, request key, task, series, attempt and retry parent;
+the manifest supplies the unique item bindings, which are not duplicated in Run rows.
+Run registration is allowed only in an unsealed DRAFT, and Task and Experiment dataset
+IDs must match, including NULL/NULL. Existing `Dataset` ACTIVE status is rechecked by the
+Experiment insert statement; this is not a serialization protocol for concurrent
+Dataset retirement.
+
+Every Experiment-bound Run creation, Run business transition, Evaluation creation or
+transition, plan seal and statistics recomputation uses the **same** conditional
+`stats_version` update and transaction. After child changes, counts are recomputed from
+rows and updated before commit. Completion additionally requires the verified sealed
+plan and all planned Runs in terminal states; individual failures do not prevent
+completion. Evaluations may finish after completion without changing the Experiment's
+status or finish time. A stale expected version is a `VersionConflict`; a record not
+visible in the authorized scope is `NotFound`. `ScopeMismatch` only compares trusted
+inputs and never probes other scopes.
+
+`LifecycleRepository` provides Run and Evaluation state transitions, Experiment finish
+and recomputation, dispatch recording and late trace root binding. Run CAS uses
+`version_counter` and expected status; Evaluation uses expected status because v1 has
+no evaluation version column. Terminal results are immutable and exact replays are
+idempotent. `VerifiedRunEvent` is a trusted executor's out-of-transaction assertion;
+async success additionally requires an assertion of the exact JobStore-committed output
+and `VerifiedReferences` for the output. A Graph return, HTTP 202 or Relay event is not
+success evidence. `VerifiedRootLink` is a separate trusted assertion; root conflicts
+retain the first root and mark CONFLICT without changing business status.
+
+Use `RunRepository.create_standalone` for independent Runs. Evaluation registration
+requires a `SUCCEEDED` Run with a verified output and a comparable evaluator config;
+`get_latest_successful` selects the latest finished successful Evaluation across all
+evaluator names and versions on a Run. Composite FKs do not themselves grant scope
+authorization or guarantee Task/Experiment dataset equality.

@@ -169,8 +169,8 @@ def test_experiment_roundtrip_scope_idempotency(database):
                 verification=proof,
                 configuration_resolved=True,
             )
-        with pytest.raises(OperationDeferred):
-            repo.bind_plan(tx, scope, item.experiment_id, ref, 1, item.created_at, verification=proof)
+        with pytest.raises(ReferenceVerificationRequired):
+            repo.bind_plan(tx, scope, item.experiment_id, ref, 1, item.created_at)
         assert repo.get(tx, scope, item.experiment_id) == item
 
 
@@ -250,7 +250,7 @@ def test_running_without_plan_rejected_by_database(database):
         assert repo.get(tx, scope, item.experiment_id).status == "DRAFT"
 
 
-def test_historical_plan_read_and_seal_deferred(database):
+def test_historical_plan_read_and_unverified_seal_rejected(database):
     scope, repo, ref = uuid4(), ExperimentRepository(), artifact()
     item = make_experiment(scope)
     with database.transaction() as tx:
@@ -269,10 +269,8 @@ def test_historical_plan_read_and_seal_deferred(database):
         plan = repo.get_plan(tx, scope, item.experiment_id)
         assert plan.manifest_ref == ref and plan.planned_run_count == 1
         assert repo.get_plan(tx, uuid4(), item.experiment_id) is None
-        with pytest.raises(OperationDeferred):
-            repo.bind_plan(
-                tx, scope, item.experiment_id, ref, 1, item.created_at, verification=VerifiedReferences(scope, (ref,))
-            )
+        with pytest.raises(ReferenceVerificationRequired):
+            repo.bind_plan(tx, scope, item.experiment_id, ref, 1, item.created_at)
 
 
 def test_run_creation_scope_idempotency_and_deferred_experiment(database):

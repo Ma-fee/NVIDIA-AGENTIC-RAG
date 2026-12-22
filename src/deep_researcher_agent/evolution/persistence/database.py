@@ -36,10 +36,21 @@ class TransactionSession:
     def __init__(self, connection: Connection) -> None:
         self._connection = connection
         self._active = True
+        self._rollback_only = False
+
+    @contextmanager
+    def write_group(self) -> Iterator[None]:
+        """Require owner rollback if a multi-statement write fails, even if caught."""
+        try:
+            yield
+        except BaseException:
+            self._rollback_only = True
+            raise
 
     def execute(self, statement, parameters=None):
         if (
             not self._active
+            or self._rollback_only
             or self._connection.closed
             or self._connection.invalidated
             or not self._connection.in_transaction()
@@ -117,7 +128,7 @@ class Database:
         Database._enable_foreign_keys(dbapi_connection, _record)
 
     @contextmanager
-    def transaction(self, *, _sqlite_immediate: bool = False) -> Iterator[TransactionSession]:
+    def transaction(self, *, _sqlite_immediate: bool = False, _raw_busy: bool = False) -> Iterator[TransactionSession]:
         if _sqlite_immediate and self._engine.dialect.name != "sqlite":
             raise DatabaseTransactionError("BEGIN IMMEDIATE requires SQLite")
         if self._in_transaction.get():
@@ -138,6 +149,10 @@ class Database:
                     if _sqlite_immediate:
                         # sqlite3's legacy mode does not begin a DB transaction for DDL.
                         connection.exec_driver_sql("BEGIN IMMEDIATE")
+                except DBAPIError as exc:
+                    if _raw_busy and _sqlite_immediate:
+                        raise  # Preserve SQLite busy classification for the write transaction owner.
+                    raise DatabaseTransactionError("transaction could not be started") from exc
                 except SQLAlchemyError as exc:
                     raise DatabaseTransactionError("transaction could not be started") from exc
                 session = TransactionSession(connection)
@@ -153,6 +168,9 @@ class Database:
                             raise DatabaseTransactionError("transaction rollback failed") from exc
                     raise
                 else:
+                    if session._rollback_only:
+                        transaction.rollback()
+                        raise DatabaseTransactionError("transaction was marked rollback-only")
                     if not transaction.is_active or connection.invalidated:
                         raise DatabaseTransactionError("transaction ended or connection was invalidated")
                     try:
@@ -170,6 +188,10 @@ class Database:
             self._in_transaction.reset(token)
             with self._lock:
                 self._active -= 1
+
+    def write_transaction(self):
+        """Own a write transaction; SQLite obtains writer access before any read."""
+        return self.transaction(_sqlite_immediate=self.dialect_name == "sqlite", _raw_busy=True)
 
     def migration_transaction(self):
         """Own a transaction that serializes SQLite writers before any migration DDL."""

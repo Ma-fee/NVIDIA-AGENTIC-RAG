@@ -45,6 +45,26 @@ class OperationDeferred(RepositoryError):
     """Operation needs serialization and plan verification not implemented in this phase."""
 
 
+class NotFound(RepositoryError):
+    """No matching record is visible in the authorized scope."""
+
+
+class ScopeMismatch(RepositoryError):
+    """Two supplied trusted inputs disagree on scope; never inferred across scopes."""
+
+
+class VersionConflict(RepositoryError):
+    """The caller's expected CAS token is stale."""
+
+
+class InvalidTransition(RepositoryError):
+    """The requested state or evidence does not permit this change."""
+
+
+class PlanMismatch(InvalidTransition):
+    """The verified manifest does not match the experiment and its registered Runs."""
+
+
 class InvalidRetry(RepositoryError):
     """Retry parent is missing, invalid, not committed, or already has a successor."""
 

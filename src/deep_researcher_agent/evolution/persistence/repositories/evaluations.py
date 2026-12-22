@@ -27,6 +27,8 @@ from .base import VerifiedReferences
 from .base import equal_json
 from .base import is_key_conflict
 from .base import require_verified
+from .coordination import lock_experiment
+from .coordination import recompute_statistics
 from .mapping import evaluation_from_row
 from .mapping import evaluation_to_columns
 from .runs import RunRepository
@@ -96,6 +98,7 @@ class EvaluationRepository:
         *,
         verification: VerifiedReferences | None = None,
         configuration_resolved: bool = False,
+        expected_experiment_version: int | None = None,
     ) -> Evaluation:
         record = Evaluation.model_validate(record.model_dump(mode="python", warnings=False))
         if configuration_resolved is not True:
@@ -114,8 +117,8 @@ class EvaluationRepository:
             if not all(equal_json(left[field], right[field]) for field in fields):
                 raise IdempotencyConflict("evaluation creation fields differ for existing key")
             return existing
-        if run.experiment_id is not None:
-            raise OperationDeferred("experiment evaluation creation requires serialized statistics coordination")
+        if run.experiment_id is not None and expected_experiment_version is None:
+            raise OperationDeferred("experiment evaluation creation requires an expected experiment version")
         if (
             record.status != EvaluationStatus.PENDING
             or record.metric_details
@@ -128,6 +131,16 @@ class EvaluationRepository:
             or record.result_ref is not None
         ):
             raise InvalidCreation("new evaluation must be PENDING without observed results")
+        with tx.write_group():
+            if run.experiment_id is not None:
+                lock_experiment(tx, record.scope_id, run.experiment_id, expected_experiment_version)
+            self._insert(tx, record)
+            if run.experiment_id is not None:
+                recompute_statistics(tx, record.scope_id, run.experiment_id)
+        return record
+
+    @staticmethod
+    def _insert(tx: TransactionSession, record: Evaluation) -> None:
         try:
             tx.execute(insert(evaluations).values(**evaluation_to_columns(record)))
         except IntegrityError as exc:
@@ -140,7 +153,6 @@ class EvaluationRepository:
                     "concurrent evaluation creation; rollback and retry in a new transaction"
                 ) from None
             raise
-        return record
 
     def _list(self, tx: TransactionSession, scope_id: UUID, *conditions) -> list[Evaluation]:
         rows = tx.execute(

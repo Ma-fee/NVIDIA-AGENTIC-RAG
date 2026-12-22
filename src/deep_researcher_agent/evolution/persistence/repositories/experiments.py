@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Experiment reads and initial registration; plan sealing is deliberately deferred."""
+"""Experiment registration, reads and serialized plan sealing."""
 
 from dataclasses import dataclass
 from datetime import datetime
@@ -12,6 +12,7 @@ from sqlalchemy import cast
 from sqlalchemy import insert
 from sqlalchemy import literal
 from sqlalchemy import select
+from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 
 from ...domain.enums import DatasetStatus
@@ -25,14 +26,23 @@ from .base import ConcurrentCreateConflict
 from .base import ConfigurationVerificationRequired
 from .base import IdempotencyConflict
 from .base import InvalidCreation
-from .base import OperationDeferred
+from .base import InvalidTransition
+from .base import PlanMismatch
+from .base import ReferenceVerificationRequired
 from .base import VerifiedReferences
 from .base import equal_json
 from .base import is_key_conflict
 from .base import require_verified
+from .coordination import lock_experiment
+from .coordination import recompute_statistics
+from .coordination import require_open_draft
+from .coordination import scoped
 from .datasets import DatasetRepository
 from .mapping import experiment_from_row
 from .mapping import experiment_to_columns
+from .plans import VerifiedPlan
+from .plans import compare_registered_runs
+from .plans import validate_plan_binding
 from .tasks import DatasetNotFound
 
 
@@ -93,10 +103,55 @@ class ExperimentRepository:
         planned_run_count: int,
         closed_at: datetime,
         *,
-        verification: VerifiedReferences | None = None,
+        verified_plan: VerifiedPlan | None = None,
+        expected_version: int | None = None,
     ) -> Experiment:
-        """Fail closed: a validated ref alone does not establish a safely sealed plan."""
-        raise OperationDeferred("plan sealing requires serialized manifest comparison and CAS")
+        if verified_plan is None or verified_plan.reference != manifest_ref:
+            raise ReferenceVerificationRequired("verified manifest contents bound to this reference are required")
+        existing = self.get(tx, scope_id, experiment_id)
+        if existing is not None and existing.plan_manifest_ref is not None:
+            manifest = validate_plan_binding(verified_plan, scope_id, experiment_id, existing.dataset_id)
+            if (
+                existing.plan_manifest_ref == manifest_ref
+                and existing.planned_run_count == planned_run_count == len(manifest.entries)
+                and existing.plan_closed_at == closed_at
+            ):
+                compare_registered_runs(tx, manifest)
+                return existing
+            raise InvalidTransition("experiment already has a different sealed plan")
+        with tx.write_group():
+            row = lock_experiment(tx, scope_id, experiment_id, expected_version)
+            require_open_draft(row)
+            manifest = validate_plan_binding(verified_plan, scope_id, experiment_id, row.dataset_id)
+            if type(planned_run_count) is not int or planned_run_count != len(manifest.entries):
+                raise PlanMismatch("manifest count does not match requested count")
+            compare_registered_runs(tx, manifest)
+            recompute_statistics(tx, scope_id, experiment_id)
+            current = self.get(tx, scope_id, experiment_id)
+            if current is None:
+                raise InvalidTransition("locked experiment is missing")
+            updated = Experiment.model_validate(
+                current.model_dump(mode="python")
+                | {
+                    "plan_manifest_ref": manifest_ref,
+                    "planned_run_count": planned_run_count,
+                    "plan_closed_at": closed_at,
+                    "started_at": closed_at,
+                    "status": ExperimentStatus.RUNNING,
+                }
+            )
+            tx.execute(
+                update(experiments)
+                .where(*scoped(experiments, scope_id, experiments.c.experiment_id, experiment_id))
+                .values(
+                    plan_manifest_ref=updated.plan_manifest_ref.model_dump(mode="json"),
+                    planned_run_count=updated.planned_run_count,
+                    plan_closed_at=updated.plan_closed_at,
+                    started_at=updated.started_at,
+                    status=updated.status.value,
+                )
+            )
+            return updated
 
     def create(
         self,

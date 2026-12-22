@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Scope-constrained Run reads and standalone registration, without CAS or dispatch."""
+"""Scope-constrained Run reads and registration; no dispatch or execution."""
 
 from uuid import UUID
 
@@ -33,6 +33,9 @@ from .base import VerifiedReferences
 from .base import equal_json
 from .base import is_key_conflict
 from .base import require_verified
+from .coordination import lock_experiment
+from .coordination import recompute_statistics
+from .coordination import require_open_draft
 from .mapping import run_from_row
 from .mapping import run_to_columns
 from .tasks import TaskRepository
@@ -85,6 +88,7 @@ class RunRepository:
         *,
         verification: VerifiedReferences | None = None,
         committed_parent: CommittedRetryParent | None = None,
+        expected_experiment_version: int | None = None,
     ) -> Run:
         record = Run.model_validate(record.model_dump(mode="python", warnings=False))
         require_verified(record.scope_id, (record.input_ref,) if record.input_ref else (), verification)
@@ -96,10 +100,11 @@ class RunRepository:
             if not all(equal_json(left[field], right[field]) for field in fields):
                 raise IdempotencyConflict("run creation fields differ for existing key")
             return existing
-        if record.experiment_id is not None:
-            raise OperationDeferred("experiment run creation requires serialized plan and statistics coordination")
+        if record.experiment_id is not None and expected_experiment_version is None:
+            raise OperationDeferred("experiment run creation requires an expected experiment version")
         self._validate_initial_state(record)
-        if TaskRepository().get(tx, record.scope_id, record.task_id) is None:
+        task = TaskRepository().get(tx, record.scope_id, record.task_id)
+        if task is None:
             raise TaskNotFound("task does not exist in scope")
         if record.retry_of_run_id is not None:
             parent = self.get(tx, record.scope_id, record.retry_of_run_id)
@@ -116,6 +121,22 @@ class RunRepository:
             latest = self.get_latest_attempt(tx, record.scope_id, record.series_id)
             if latest is None or latest.run_id != parent.run_id:
                 raise SeriesConflict("retry parent already has a successor or series is invalid")
+        with tx.write_group():
+            if record.experiment_id is not None:
+                locked = lock_experiment(tx, record.scope_id, record.experiment_id, expected_experiment_version)
+                require_open_draft(locked)
+                task = TaskRepository().get(tx, record.scope_id, record.task_id)
+                if task is None:
+                    raise TaskNotFound("task does not exist in scope")
+                if locked.dataset_id != task.dataset_id:
+                    raise InvalidCreation("task and experiment datasets do not match")
+            self._insert(tx, record)
+            if record.experiment_id is not None:
+                recompute_statistics(tx, record.scope_id, record.experiment_id)
+        return record
+
+    @staticmethod
+    def _insert(tx: TransactionSession, record: Run) -> None:
         try:
             tx.execute(insert(runs).values(**run_to_columns(record)))
         except IntegrityError as exc:
@@ -134,7 +155,6 @@ class RunRepository:
                     "concurrent run creation; rollback and retry in a new transaction"
                 ) from None
             raise
-        return record
 
     def create_standalone(
         self,
