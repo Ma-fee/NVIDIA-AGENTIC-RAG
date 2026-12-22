@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from sqlalchemy.engine import Row
 
 from ...schemas.dataset import Dataset
+from ...schemas.evaluation import Evaluation
 from ...schemas.experiment import Experiment
 from ...schemas.run import Run
 from ...schemas.task import Task
@@ -76,6 +77,29 @@ class ExperimentColumns(TypedDict):
     timed_out_run_count: int
     evaluation_completed_count: int
     stats_version: int
+    created_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+
+
+class EvaluationColumns(TypedDict):
+    evaluation_id: UUID
+    scope_id: UUID
+    run_id: UUID
+    evaluator_name: str
+    evaluator_version: str | None
+    evaluator_snapshot: JsonValue
+    judge_model: JsonValue
+    metric_details: JsonValue
+    overall_score: float | None
+    passed: bool | None
+    status: str
+    reasoning: str | None
+    error_type: str | None
+    error_message: str | None
+    evidence_refs: JsonValue
+    result_ref: JsonValue
+    request_key: UUID
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
@@ -236,6 +260,31 @@ def run_to_columns(record: Run) -> RunColumns:
     }
 
 
+def evaluation_to_columns(record: Evaluation) -> EvaluationColumns:
+    return {
+        "evaluation_id": record.evaluation_id,
+        "scope_id": record.scope_id,
+        "run_id": record.run_id,
+        "evaluator_name": record.evaluator_name,
+        "evaluator_version": record.evaluator_version,
+        "evaluator_snapshot": record.evaluator_snapshot.model_dump(mode="json"),
+        "judge_model": record.judge_model.model_dump(mode="json") if record.judge_model else None,
+        "metric_details": [metric.model_dump(mode="json") for metric in record.metric_details],
+        "overall_score": record.overall_score,
+        "passed": record.passed,
+        "status": record.status.value,
+        "reasoning": record.reasoning,
+        "error_type": record.error_type,
+        "error_message": record.error_message,
+        "evidence_refs": [ref.model_dump(mode="json") for ref in record.evidence_refs],
+        "result_ref": record.result_ref.model_dump(mode="json") if record.result_ref else None,
+        "request_key": record.request_key,
+        "created_at": record.created_at,
+        "started_at": record.started_at,
+        "finished_at": record.finished_at,
+    }
+
+
 def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     result: dict[str, object] = {}
     for key, value in pairs:
@@ -311,6 +360,17 @@ def run_from_row(row: Row) -> Run:
         return Run.model_validate(data)
     except (ValidationError, ValueError, TypeError, KeyError, RecursionError):
         raise InvalidStoredRecord("stored run failed validation") from None
+
+
+def evaluation_from_row(row: Row) -> Evaluation:
+    values = row._mapping
+    try:
+        data: dict[str, object] = {key: values[key] for key in Evaluation.model_fields}
+        for key in ("evaluator_snapshot", "judge_model", "metric_details", "evidence_refs", "result_ref"):
+            data[key] = _decode_json(values[key])
+        return Evaluation.model_validate(data)
+    except (ValidationError, ValueError, TypeError, KeyError, RecursionError):
+        raise InvalidStoredRecord("stored evaluation failed validation") from None
 
 
 def task_from_row(row: Row) -> Task:

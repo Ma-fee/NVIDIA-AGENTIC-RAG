@@ -16,6 +16,8 @@ from .base import RepositoryError
 from .base import SeriesConflict
 from .base import VerifiedReferences
 from .datasets import DatasetRepository
+from .evaluations import EvaluationRepository
+from .evaluations import RunNotFound
 from .experiments import ExperimentPlan
 from .experiments import ExperimentRepository
 from .runs import RunRepository
@@ -29,6 +31,7 @@ __all__ = [
     "ConfigurationVerificationRequired",
     "DatasetNotFound",
     "DatasetRepository",
+    "EvaluationRepository",
     "ExperimentPlan",
     "ExperimentRepository",
     "IdempotencyConflict",
@@ -38,6 +41,7 @@ __all__ = [
     "OperationDeferred",
     "ReferenceVerificationRequired",
     "RepositoryError",
+    "RunNotFound",
     "RunRepository",
     "SeriesConflict",
     "TaskNotFound",

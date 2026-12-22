@@ -136,6 +136,18 @@ class RunRepository:
             raise
         return record
 
+    def create_standalone(
+        self,
+        tx: TransactionSession,
+        record: Run,
+        *,
+        verification: VerifiedReferences | None = None,
+        committed_parent: CommittedRetryParent | None = None,
+    ) -> Run:
+        if record.experiment_id is not None:
+            raise OperationDeferred("create_standalone requires a run without an experiment")
+        return self.create(tx, record, verification=verification, committed_parent=committed_parent)
+
     @staticmethod
     def _validate_initial_state(record: Run) -> None:
         trajectory = record.trajectory

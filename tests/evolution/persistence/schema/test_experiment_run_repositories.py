@@ -6,6 +6,7 @@ from datetime import datetime
 from uuid import uuid4
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import JSON
 from sqlalchemy import insert
 from sqlalchemy import update
@@ -220,6 +221,20 @@ def test_active_dataset_is_rechecked_at_insert(database, monkeypatch):
         assert DatasetRepository().get(tx, scope, dataset.dataset_id).status == "ACTIVE"
 
 
+def test_experiment_create_rejects_non_draft_and_plan(database):
+    scope, repo, ref = uuid4(), ExperimentRepository(), artifact()
+    draft = make_experiment(scope)
+    now = draft.created_at
+    plan = {"plan_manifest_ref": ref, "planned_run_count": 1, "plan_closed_at": now, "started_at": now}
+    with database.transaction() as tx:
+        with pytest.raises(ValidationError):
+            repo.create(tx, draft.model_copy(update=plan), configuration_resolved=True)
+        running = draft.model_copy(update=plan | {"status": "RUNNING"})
+        with pytest.raises(InvalidCreation):
+            repo.create(tx, running, configuration_resolved=True, verification=VerifiedReferences(scope, (ref,)))
+        assert repo.list_by_scope(tx, scope) == []
+
+
 def test_running_without_plan_rejected_by_database(database):
     scope, repo = uuid4(), ExperimentRepository()
     item = make_experiment(scope)
@@ -265,7 +280,7 @@ def test_run_creation_scope_idempotency_and_deferred_experiment(database):
     with database.transaction() as tx:
         task = insert_task(tx, scope)
         item = make_run(scope, task)
-        assert rr.create(tx, item) == item
+        assert rr.create_standalone(tx, item) == item
         assert rr.get(tx, scope, item.run_id) == item
         assert rr.get(tx, uuid4(), item.run_id) is None
         assert rr.get_by_request_key(tx, scope, item.request_key) == item
@@ -296,8 +311,11 @@ def test_run_creation_scope_idempotency_and_deferred_experiment(database):
             rr.create(tx, make_run(scope, make_task(scope)))
         for dataset in (None, make_dataset(scope)):
             exp = make_experiment(scope, dataset)
+            linked = make_run(scope, task, experiment_id=exp.experiment_id)
             with pytest.raises(OperationDeferred):
-                rr.create(tx, make_run(scope, task, experiment_id=exp.experiment_id))
+                rr.create_standalone(tx, linked)
+            with pytest.raises(OperationDeferred):
+                rr.create(tx, linked)
         assert rr.list_by_experiment(tx, scope, uuid4()) == []
 
 

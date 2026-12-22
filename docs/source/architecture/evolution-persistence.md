@@ -7,8 +7,8 @@ SPDX-License-Identifier: Apache-2.0
 
 Evolution's independent SQLAlchemy Core metadata defines five business tables and an
 `evolution_schema_migrations` technical table. It does not modify NAT, JobStore, Relay,
-or checkpoint tables. This foundation does not itself expose a repository, API, agent
-integration, authorization, or business operations.
+or checkpoint tables. The repository layer is available to trusted application code;
+it does not expose an API, integrate with agents, or enforce user authorization itself.
 
 Schema upgrade is an **explicit operator action**, not part of a normal request or
 application startup. Configure a dedicated Evolution database URL securely and invoke
@@ -25,7 +25,7 @@ and its version record share one transaction. The v1 checksum covers its frozen 
 files, which must remain readable by the migration manager. Never edit a released v1
 migration or its frozen schema source: implement subsequent changes as new migrations.
 
-Dataset and Task repositories accept a caller-owned `TransactionSession`; they never
+All five repositories accept a caller-owned `TransactionSession`; they never
 commit, roll back, or create a connection. Each query is constrained by the supplied
 scope, which must already come from a trusted authorization boundary. The repositories
 provide no mutation or deletion operation. A unique-key race raises
@@ -56,6 +56,19 @@ The assertion itself is not a database commit proof and cannot be supplied by a 
 The Dataset-active predicate is rechecked in the Experiment insert statement; this is
 not a general CAS or serialization protocol for concurrent lifecycle operations.
 SQLite requires version 3.35 or later for this insert's `RETURNING` clause.
+
+Use `RunRepository.create_standalone` to register independent Runs. Evaluation creation
+registers a `PENDING` record only for a standalone `SUCCEEDED` Run with a verified
+output reference and comparable evaluator configuration (`configuration_resolved=True`).
+It is idempotent per `(run_id, request_key)` and does not overwrite results. Historical
+Evaluations, including those linked through an Experiment Run, can be read and replayed.
+Replaying a historical Evaluation requires verification of the Run output and any
+stored artifact references, including metric evidence. New Experiment-linked
+Evaluations raise `OperationDeferred`; their registration and terminal transitions
+need the same Experiment statistics serialization protocol. `get_latest_successful`
+selects the newest successful Evaluation by finish time, regardless of score, across
+all evaluator names and versions on the given Run. Result and status writes are not
+implemented in this batch.
 
 Composite foreign keys enforce the documented scope and retry relationships. They do
 **not** ensure that an Experiment and its Run's Task reference the same Dataset. A future
