@@ -117,7 +117,9 @@ class Database:
         Database._enable_foreign_keys(dbapi_connection, _record)
 
     @contextmanager
-    def transaction(self) -> Iterator[TransactionSession]:
+    def transaction(self, *, _sqlite_immediate: bool = False) -> Iterator[TransactionSession]:
+        if _sqlite_immediate and self._engine.dialect.name != "sqlite":
+            raise DatabaseTransactionError("BEGIN IMMEDIATE requires SQLite")
         if self._in_transaction.get():
             raise DatabaseTransactionError("nested transactions are not supported")
         with self._lock:
@@ -133,6 +135,9 @@ class Database:
             try:
                 try:
                     transaction = connection.begin()
+                    if _sqlite_immediate:
+                        # sqlite3's legacy mode does not begin a DB transaction for DDL.
+                        connection.exec_driver_sql("BEGIN IMMEDIATE")
                 except SQLAlchemyError as exc:
                     raise DatabaseTransactionError("transaction could not be started") from exc
                 session = TransactionSession(connection)
@@ -165,6 +170,15 @@ class Database:
             self._in_transaction.reset(token)
             with self._lock:
                 self._active -= 1
+
+    def migration_transaction(self):
+        """Own a transaction that serializes SQLite writers before any migration DDL."""
+        return self.transaction(_sqlite_immediate=self._engine.dialect.name == "sqlite")
+
+    @property
+    def dialect_name(self) -> str:
+        """The configured Core dialect, without exposing connection credentials."""
+        return self._engine.dialect.name
 
     def close(self) -> None:
         """Dispose idle pooled connections exactly once; reject closure during active work."""
