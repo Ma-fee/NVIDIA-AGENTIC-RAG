@@ -105,6 +105,8 @@ class Task(Record):
 
     @model_validator(mode="after")
     def check_source(self) -> Self:
+        if self.task_type == TaskType.INTERACTIVE and self.dataset_id is not None:
+            raise ValueError("interactive tasks cannot belong to a dataset")
         if (self.dataset_id is None) != (self.source_item_id is None):
             raise ValueError("dataset_id and source_item_id must be provided together")
         if (self.dataset_id is None) != (self.request_key is not None):

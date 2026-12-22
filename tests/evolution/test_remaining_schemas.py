@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 from uuid import uuid4
 
 import pytest
@@ -72,7 +73,7 @@ def test_task():
     task = Task(**fields, request_key=uuid4())
     assert task.input.value is None and task.expected_output is None
     round_trip(task)
-    round_trip(Task(**fields, dataset_id=uuid4(), source_item_id="item_rep1"))
+    round_trip(Task.model_validate(fields | {"task_type": "QA", "dataset_id": uuid4(), "source_item_id": "item_rep1"}))
     for change in (
         {},
         {"source_item_id": "item"},
@@ -84,6 +85,72 @@ def test_task():
             Task.model_validate(fields | change)
     with pytest.raises(ValidationError, match="Invalid Evolution JSON"):
         Task.model_validate_json(task.model_dump_json().replace('"value":null', '"value":null,"value":false'))
+
+
+@pytest.mark.parametrize("task_type", ["PDF_QA", "QA", "OTHER"])
+def test_dataset_task_types_and_json_round_trip(task_type):
+    task = Task(
+        task_id=uuid4(),
+        scope_id=uuid4(),
+        task_type=task_type,
+        dataset_id=uuid4(),
+        source_item_id="item",
+        request_key=None,
+        created_at=NOW,
+        input={"kind": "inline", "value": None},
+    )
+    round_trip(task)
+    wire = json.loads(task.model_dump_json())
+    assert wire["task_type"] == task_type and wire["source_item_id"] == "item" and wire["request_key"] is None
+
+
+@pytest.mark.parametrize("task_type", ["INTERACTIVE", "PDF_QA", "QA", "OTHER"])
+def test_no_dataset_task_types_and_json_round_trip(task_type):
+    task = Task(
+        task_id=uuid4(),
+        scope_id=uuid4(),
+        task_type=task_type,
+        request_key=uuid4(),
+        created_at=NOW,
+        input={"kind": "inline", "value": None},
+    )
+    round_trip(task)
+    wire = json.loads(task.model_dump_json())
+    assert wire["dataset_id"] is None and wire["source_item_id"] is None and wire["request_key"] is not None
+
+
+@pytest.mark.parametrize(
+    ("task_type", "dataset", "source_item", "has_request"),
+    [
+        ("INTERACTIVE", True, True, False),
+        ("INTERACTIVE", False, True, True),
+        ("INTERACTIVE", False, False, False),
+        ("QA", True, False, False),
+        ("QA", True, True, True),
+    ],
+    ids=[
+        "interactive-dataset",
+        "interactive-source-item",
+        "interactive-missing-key",
+        "dataset-missing-source",
+        "dataset-with-key",
+    ],
+)
+def test_task_source_rejected_in_python_and_json(task_type, dataset, source_item, has_request):
+    fields = dict(
+        task_id=str(uuid4()),
+        scope_id=str(uuid4()),
+        task_type=task_type,
+        dataset_id=str(uuid4()) if dataset else None,
+        source_item_id="item" if source_item else None,
+        request_key=str(uuid4()) if has_request else None,
+        created_at=NOW,
+        input={"kind": "inline", "value": None},
+    )
+    with pytest.raises(ValidationError):
+        Task.model_validate(fields)
+    with pytest.raises(ValidationError):
+        Task.model_validate_json(json.dumps(fields))
 
 
 def test_experiment_sealed_with_failed_run():
