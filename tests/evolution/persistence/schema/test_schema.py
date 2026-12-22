@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import itertools
-import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC
 from datetime import datetime
@@ -23,7 +22,6 @@ from sqlalchemy import insert
 from sqlalchemy import inspect
 from sqlalchemy import text
 from sqlalchemy import update
-from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 
 from deep_researcher_agent.evolution.persistence.database import Database
@@ -41,31 +39,6 @@ from deep_researcher_agent.evolution.persistence.schema import runs
 from deep_researcher_agent.evolution.persistence.schema import tasks
 from deep_researcher_agent.evolution.persistence.types import UTCDateTime
 from deep_researcher_agent.evolution.schemas.task import Task
-
-
-@pytest.fixture(params=["sqlite", "postgresql"])
-def database(request, tmp_path):
-    if request.param == "sqlite":
-        with Database(f"sqlite:///{tmp_path / 'schema.db'}") as db:
-            MigrationManager(db).upgrade()
-            yield db
-        return
-    url = os.environ.get("EVOLUTION_TEST_POSTGRES_URL")
-    if not url:
-        pytest.skip("EVOLUTION_TEST_POSTGRES_URL not provided")
-    admin = Database(url)
-    schema = "evo_test_" + uuid4().hex
-    try:
-        with admin.transaction() as tx:
-            tx.execute(text(f'CREATE SCHEMA "{schema}"'))
-        scoped_url = make_url(url).update_query_dict({"options": f"-csearch_path={schema}"})
-        with Database(scoped_url) as db:
-            MigrationManager(db).upgrade()
-            yield db
-    finally:
-        with admin.transaction() as tx:
-            tx.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
-        admin.close()
 
 
 def dataset_values(scope, dataset_id):

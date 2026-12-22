@@ -25,6 +25,23 @@ and its version record share one transaction. The v1 checksum covers its frozen 
 files, which must remain readable by the migration manager. Never edit a released v1
 migration or its frozen schema source: implement subsequent changes as new migrations.
 
+Dataset and Task repositories accept a caller-owned `TransactionSession`; they never
+commit, roll back, or create a connection. Each query is constrained by the supplied
+scope, which must already come from a trusted authorization boundary. The repositories
+provide no mutation or deletion operation. A unique-key race raises
+`ConcurrentCreateConflict`: the caller must roll back the transaction and decide whether
+to retry in a new transaction. This is not an exactly-once guarantee.
+
+Creating a record with ArtifactRefs requires an explicit `VerifiedReferences` assertion
+from a trusted caller. The caller must obtain authorization and validate the exact
+references for that scope outside the transaction, and keep those assertions valid for
+the operation. This object is not cryptographic evidence and must never be accepted from
+an untrusted API client. Replays require assertions for both incoming and previously
+stored references. Missing assertions fail closed; no Publisher or storage integration
+is implemented here. Dataset reference equivalence uses the verified digest, media type
+and content encoding. A caller may need to read the existing record, end its transaction,
+verify its references, and retry in a new transaction.
+
 Composite foreign keys enforce the documented scope and retry relationships. They do
 **not** ensure that an Experiment and its Run's Task reference the same Dataset. A future
 trusted Repository must compare their dataset IDs, including null-to-null, in the same
