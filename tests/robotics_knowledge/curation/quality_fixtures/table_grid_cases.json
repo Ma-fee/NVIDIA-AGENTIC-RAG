@@ -1,0 +1,12 @@
+[
+  {"id":"basic_cells","html":"<table><tr><td>型号</td><td>重量</td></tr><tr><td>IRB 360</td><td>53 kg</td></tr></table>","grid":[["型号","重量"],["IRB 360","53 kg"]]},
+  {"id":"rowspan","html":"<table><tr><td rowspan='2'>轴 1</td><td>A</td></tr><tr><td>B</td></tr></table>","grid":[["轴 1","A"],["轴 1","B"]]},
+  {"id":"colspan","html":"<table><tr><td colspan='2'>维护参数</td></tr><tr><td>部件</td><td>扭矩</td></tr></table>","grid":[["维护参数","维护参数"],["部件","扭矩"]]},
+  {"id":"combined_spans","html":"<table><tr><td rowspan='2'>A</td><td colspan='2'>B</td></tr><tr><td>C</td><td>D</td></tr></table>","grid":[["A","B","B"],["A","C","D"]]},
+  {"id":"th_cells_are_content","html":"<table><tr><th>项目</th><th>值</th></tr><tr><td>速度</td><td>100 mm/s</td></tr></table>","grid":[["项目","值"],["速度","100 mm/s"]]},
+  {"id":"empty_cell_and_line_break","html":"<table><tr><td>警告<br>注意</td><td></td></tr><tr><td>A</td><td>B</td></tr></table>","grid":[["警告 注意",""],["A","B"]]},
+  {"id":"preserve_leading_zero_codes","html":"<table><tr><td>001</td><td>00012</td></tr><tr><td>002</td><td>00013</td></tr></table>","grid":[["001","00012"],["002","00013"]]},
+  {"id":"preserve_number_spelling","html":"<table><tr><td>1,200</td><td>+005</td><td>2.00</td></tr><tr><td>2,000</td><td>-005</td><td>3.00</td></tr></table>","grid":[["1,200","+005","2.00"],["2,000","-005","3.00"]]},
+  {"id":"preserve_numeric_and_empty_span_cells","html":"<table><thead><tr><th>NA</th><th>01</th></tr></thead><tbody><tr><td rowspan='2'></td><td>001</td></tr><tr><td>002</td></tr></tbody></table>","grid":[["NA","01"],["","001"],["","002"]]},
+  {"id":"preserve_inline_codes","html":"<table><tr><td>00<strong>12</strong>&amp;A<br>rev 02</td><td>002</td></tr></table>","grid":[["0012&A rev 02","002"]]}
+]
