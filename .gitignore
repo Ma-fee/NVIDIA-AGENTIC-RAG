@@ -66,7 +66,7 @@ htmlcov/
 *.pid.lock
 
 # Local datasets and generated document-parse outputs (never commit source PDFs or MinerU results)
-/local_data/
+/robotics_library/
 
 # Data
 *.db

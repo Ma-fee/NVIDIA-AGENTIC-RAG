@@ -1,0 +1,138 @@
+{
+  "_spdx": "Apache-2.0",
+  "document_id": "98a198c6e83046bada75d4eb2bdf69e97911510ed7787fdfb2f7be57253b8928",
+  "description": "Small regression evaluation set for the curated IRB 360 manual.",
+  "cases": [
+    {
+      "id": "change_axis4_motor",
+      "query": "更换轴4电机",
+      "modality": "text",
+      "top_k": 5,
+      "document_id": "98a198c6e83046bada75d4eb2bdf69e97911510ed7787fdfb2f7be57253b8928",
+      "expect": {
+        "types": ["text", "table"],
+        "sections_any": ["sec:4.3.13"],
+        "pages_any": [201, 202, 203, 204]
+      }
+    },
+    {
+      "id": "exact_document_code",
+      "query": "3HAC030005-010",
+      "modality": "text",
+      "top_k": 5,
+      "document_id": "98a198c6e83046bada75d4eb2bdf69e97911510ed7787fdfb2f7be57253b8928",
+      "expect": {
+        "types": ["text", "table"],
+        "contains_any": ["3HAC030005-010"]
+      }
+    },
+    {
+      "id": "exact_label_code_table_row",
+      "query": "xx0900000812",
+      "modality": "text",
+      "top_k": 5,
+      "document_id": "98a198c6e83046bada75d4eb2bdf69e97911510ed7787fdfb2f7be57253b8928",
+      "expect": {
+        "types": ["table"],
+        "sections_any": ["sec:1.2.2"],
+        "table_matched_contains": "xx0900000812"
+      }
+    },
+    {
+      "id": "safety_labels_table",
+      "query": "危险 警告 安全标志",
+      "modality": "text",
+      "top_k": 5,
+      "document_id": "98a198c6e83046bada75d4eb2bdf69e97911510ed7787fdfb2f7be57253b8928",
+      "expect": {
+        "types": ["table"],
+        "sections_any": ["sec:1.2.1"],
+        "min_images": 5
+      }
+    },
+    {
+      "id": "safety_labels_image",
+      "query": "危险 警告 安全标志",
+      "modality": "image",
+      "top_k": 5,
+      "document_id": "98a198c6e83046bada75d4eb2bdf69e97911510ed7787fdfb2f7be57253b8928",
+      "expect": {
+        "types": ["image"],
+        "sections_any": ["sec:1.2.1", "sec:1.2.2"]
+      }
+    },
+    {
+      "id": "section_filter_axis4",
+      "query": "电机 螺钉",
+      "modality": "text",
+      "top_k": 5,
+      "document_id": "98a198c6e83046bada75d4eb2bdf69e97911510ed7787fdfb2f7be57253b8928",
+      "section_id": "sec:4.3.13",
+      "include_descendants": true,
+      "expect": {
+        "types": ["text", "table"],
+        "sections_any": ["sec:4.3.13"]
+      }
+    },
+    {
+      "id": "robot_cable_table",
+      "query": "机器人控制电缆 3 m 3HAC062959-003",
+      "modality": "text",
+      "top_k": 5,
+      "document_id": "98a198c6e83046bada75d4eb2bdf69e97911510ed7787fdfb2f7be57253b8928",
+      "expect": {
+        "types": ["table"],
+        "sections_any": ["sec:2.6.1"],
+        "contains_any": ["3HAC062959-003"]
+      }
+    },
+    {
+      "id": "gearbox_oil_change",
+      "query": "更换齿轮箱 轴 1-4 润滑油",
+      "modality": "text",
+      "top_k": 5,
+      "document_id": "98a198c6e83046bada75d4eb2bdf69e97911510ed7787fdfb2f7be57253b8928",
+      "expect": {
+        "types": ["table", "text"],
+        "sections_any": ["sec:3.5.2"],
+        "pages_any": [129, 130, 131, 132, 133, 134, 135, 136, 137]
+      }
+    },
+    {
+      "id": "replace_moving_plate",
+      "query": "更换动板",
+      "modality": "text",
+      "top_k": 5,
+      "document_id": "98a198c6e83046bada75d4eb2bdf69e97911510ed7787fdfb2f7be57253b8928",
+      "expect": {
+        "types": ["text", "table"],
+        "sections_any": ["sec:4.3.6"],
+        "pages_any": [178, 179, 180, 181]
+      }
+    },
+    {
+      "id": "replace_cable_harness",
+      "query": "更换电缆线束",
+      "modality": "text",
+      "top_k": 5,
+      "document_id": "98a198c6e83046bada75d4eb2bdf69e97911510ed7787fdfb2f7be57253b8928",
+      "expect": {
+        "types": ["text", "table"],
+        "sections_any": ["sec:4.5.1"],
+        "pages_any": [218, 219, 220]
+      }
+    },
+    {
+      "id": "grease_specification",
+      "query": "润滑脂规格",
+      "modality": "text",
+      "top_k": 5,
+      "document_id": "98a198c6e83046bada75d4eb2bdf69e97911510ed7787fdfb2f7be57253b8928",
+      "expect": {
+        "types": ["text", "table"],
+        "sections_any": ["sec:7.8"],
+        "pages_any": [258, 259, 260, 261, 262, 263]
+      }
+    }
+  ]
+}
