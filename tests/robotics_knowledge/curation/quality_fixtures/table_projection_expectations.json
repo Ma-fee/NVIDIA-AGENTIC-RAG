@@ -1,0 +1,156 @@
+[
+  {
+    "document_id": "20b4c9a805c00577f931b9c746d15a0c568a68fe7ad6e3d759902e3567ede56c",
+    "content_id": "c:9ea8564ccbaa11a49b47",
+    "pdf_page": 176,
+    "finding": "Two separately headed grids; the separator is not data.",
+    "records": [{"kind": "table", "rows": 9, "header_rows": [1]}, {"kind": "table", "rows": 2, "header_rows": [1]}]
+  },
+  {
+    "document_id": "20b4c9a805c00577f931b9c746d15a0c568a68fe7ad6e3d759902e3567ede56c",
+    "content_id": "c:6776a9e6131ca30790c6",
+    "pdf_page": 160,
+    "finding": "Two separate tables with different column layouts.",
+    "records": [{"kind": "table", "rows": 6, "header_rows": [1]}, {"kind": "table", "rows": 2, "header_rows": [1]}]
+  },
+  {
+    "document_id": "2c82bd3ac94bd968fa33bdf156db171a2c6df9828a170575493df48947511b72",
+    "content_id": "c:98af70b272b53a23af6b",
+    "pdf_page": 11,
+    "finding": "Merged cells remain in a single grid.",
+    "records": [{"kind": "table", "rows": 9, "header_rows": [1]}]
+  },
+  {
+    "document_id": "49caf16838eefe34622e7986e663f701fa25651be0f498e146d4d6c051ad9d44",
+    "content_id": "c:ba1a52935f9ce7f5fcf0",
+    "pdf_page": 39,
+    "finding": "The merged cell is part of the grid rather than prose.",
+    "records": [{"kind": "table", "rows": 5, "header_rows": [1]}]
+  },
+  {
+    "document_id": "c9450ae45436ccf2a9db8a3a5f986d68064d49e71a95c93cee2a524c263b18ca",
+    "content_id": "c:cad5109367879f24ae8e",
+    "pdf_page": 248,
+    "finding": "A separate warning follows the grid; it is not a shared data cell.",
+    "records": [{"kind": "table", "rows": 9, "header_rows": [1]}, {"kind": "notice"}]
+  },
+  {
+    "document_id": "0afa0bab5b5f3edceb8771703157ea3628bff2b5dbe9802270adaba43e2bef7a",
+    "content_id": "c:65cc1deb427984ddbb44",
+    "pdf_page": 28,
+    "finding": "Both illustrations are anchored in the same notes cell.",
+    "records": [{"kind": "table", "rows": 3, "header_rows": [1], "image_cells": [[2, 3, 2]]}]
+  },
+  {
+    "document_id": "0592aae4d4ae426f0579fc6202b20c7bacc56b466d0a2d5f6499d0a3e9905400",
+    "content_id": "c:a32efe9c6227c298f7d4",
+    "pdf_page": 115,
+    "finding": "The caution box and its icon are outside the reference table.",
+    "records": [{"kind": "table", "rows": 3, "header_rows": [1]}, {"kind": "notice", "images": 1}]
+  },
+  {
+    "document_id": "0592aae4d4ae426f0579fc6202b20c7bacc56b466d0a2d5f6499d0a3e9905400",
+    "content_id": "c:d327e5133a6ceb6a2b2d",
+    "pdf_page": 184,
+    "finding": "The icon, heading and body are a single notice, not a two-row table.",
+    "records": [{"kind": "notice", "images": 1}]
+  },
+  {
+    "document_id": "4acea80c7b0eb76bdfba997f2aa1815bf2ce1b38597f796646cb0f1944e7575f",
+    "content_id": "c:83ee75ac889ac2270e03",
+    "pdf_page": 161,
+    "finding": "A diagram belongs to the second grid row; the information box is outside the grid.",
+    "records": [{"kind": "table", "rows": 4, "header_rows": [1], "image_cells": [[2, 3, 1]]}, {"kind": "notice", "images": 1}]
+  },
+  {
+    "document_id": "0592aae4d4ae426f0579fc6202b20c7bacc56b466d0a2d5f6499d0a3e9905400",
+    "content_id": "c:202d67691fcad11d7ca2",
+    "pdf_page": 185,
+    "finding": "Two separate boxes are crossed by the spans of neighboring field labels.",
+    "pending_reason": "crossing_span"
+  },
+  {
+    "document_id": "6b019801a269e41d18816bfa0e6a3cdf704738a18cf25013addee62b881f4f8e",
+    "content_id": "c:f304ae6ee4af73f8dd5d",
+    "pdf_page": 16,
+    "finding": "The footnotes are below the grid, not a full-width table data row.",
+    "records": [{"kind": "table", "rows": 12, "header_rows": [1]}, {"kind": "prose"}]
+  },
+  {
+    "document_id": "77b0206ed21fd16d484d6c3344d1d5f7e65aa6964127a36b25b970c8683d701d",
+    "content_id": "c:8443898654e30e3db273",
+    "pdf_page": 10,
+    "finding": "A safety list with visible bullet boundaries was flattened into one cell.",
+    "pending_reason": "missing_source_structure"
+  },
+  {
+    "document_id": "42fe1934b4a20c08884b3711123cad5f876a788124630076df2fea1a4e16df8c",
+    "content_id": "c:f51d1d14661a1cf5be0f",
+    "pdf_page": 102,
+    "finding": "Two warning icons belong in the action column; a separate callout above is outside this source region.",
+    "records": [{"kind": "table", "rows": 6, "header_rows": [1], "image_cells": [[2, 2, 1], [3, 2, 1]]}]
+  },
+  {
+    "document_id": "d3ad64e34dc6bac78f365f7493ffb96673ea83b28fdd63d64e6fd2490ce063eb",
+    "content_id": "c:06fdd5a5ca02d87884d4",
+    "pdf_page": 172,
+    "finding": "Two warnings stay in the action column; the equipment photo stays in the reference column.",
+    "records": [{"kind": "table", "rows": 3, "header_rows": [1], "image_cells": [[2, 2, 1], [3, 2, 1], [3, 3, 1]]}]
+  },
+  {
+    "document_id": "e48dd470f180773f24510a8321dd8f1aeab62dd19c62327b4e184b02c57e1068",
+    "content_id": "c:d0098da6eb53fe9ba6f8",
+    "pdf_page": 49,
+    "finding": "The illustration and the in-cell warning use distinct rows and columns.",
+    "records": [{"kind": "table", "rows": 4, "header_rows": [1], "image_cells": [[2, 3, 1], [3, 2, 1]]}]
+  },
+  {
+    "document_id": "fc056e30fb0dc1e9fb057a760bc637e81ada59b646b790661f8d4f9c903f725e",
+    "content_id": "c:0254a8e2484bb12c8fe6",
+    "pdf_page": 88,
+    "finding": "Two extracted crops stay in the illustration cell; the notice below the grid is separate.",
+    "records": [{"kind": "table", "rows": 3, "header_rows": [1], "image_cells": [[2, 3, 2]]}, {"kind": "notice", "images": 1}]
+  },
+  {
+    "document_id": "83d6952ddd8a216fbb9d1e1d6a898ab52d05b13666fd9ce326695c39f02d7d33",
+    "content_id": "c:415a8052a7af898b125e",
+    "pdf_page": 64,
+    "finding": "A parameter label spans through a separately boxed notice in the extracted grid.",
+    "pending_reason": "crossing_span"
+  },
+  {
+    "document_id": "c846e3530514f9ce5f1e2032bab635aa0fe0a8fd155aae3a5c6f5faab846ecab",
+    "content_id": "c:96d3d3c335d3b8832960",
+    "pdf_page": 87,
+    "finding": "A prose heading and a boxed notice would require cutting an existing span.",
+    "pending_reason": "crossing_span"
+  },
+  {
+    "document_id": "8b11098b9804777084a732869982bd8c4f33088d6996a0144eb26be4c934bd6d",
+    "content_id": "c:8b4723ec2f5e2eb43291",
+    "pdf_page": 52,
+    "finding": "The second table assigns a diagram to two extracted rows, but the PDF confines it to the last row.",
+    "pending_reason": "source_image_misaligned"
+  },
+  {
+    "document_id": "94ca2d6e7fbe17f89801a58cc92b050ebcde2d66b1497bb52cf62923e65e9294",
+    "content_id": "c:cc22182139dfe51ca7fc",
+    "pdf_page": 54,
+    "finding": "A prose settings list has lost its item boundaries; the nearby standalone warning does not make this a table.",
+    "pending_reason": "missing_source_structure"
+  },
+  {
+    "document_id": "c9450ae45436ccf2a9db8a3a5f986d68064d49e71a95c93cee2a524c263b18ca",
+    "content_id": "c:501b5488ba7fa770736c",
+    "pdf_page": 169,
+    "finding": "The warning really belongs in a data cell, but the bullet boundaries within that cell were removed.",
+    "pending_reason": "missing_source_structure"
+  },
+  {
+    "document_id": "b8db0777450146a8182d82b90d09d3fbe0011473b745517e43b43e7b8491bba0",
+    "content_id": "c:f99c5a41309391fae44b",
+    "pdf_page": 124,
+    "finding": "The full-width section label is in the grid, whereas the numbered notes below it were flattened into one row.",
+    "pending_reason": "missing_source_structure"
+  }
+]

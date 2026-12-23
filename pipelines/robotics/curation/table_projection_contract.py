@@ -17,7 +17,12 @@ ASSET_ID = r"^img:[0-9a-f]{20}$"
 CONTENT_ID = r"^c:[0-9a-f]{20}$"
 RecordKind = Literal["table", "notice", "prose"]
 ReviewReason = Literal[
-    "image_unresolved", "unsupported_media", "ambiguous_occurrence", "crossing_span", "missing_source_structure"
+    "image_unresolved",
+    "unsupported_media",
+    "ambiguous_occurrence",
+    "crossing_span",
+    "missing_source_structure",
+    "source_image_misaligned",
 ]
 
 

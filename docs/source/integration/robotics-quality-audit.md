@@ -55,7 +55,7 @@ The shadow HTML adapter uses Beautiful Soup and pandas/lxml. It gives pandas cel
 
 The PostgreSQL mode samples deterministically per document and records differences, source pages and layout hints without emitting table text. Hint row numbers refer to the original HTML, not the expanded grid or the PDF. Full-width blank cells and notice labels are review hints; no rows are suppressed. Explicit HTML header markup is reported separately. The PDF audit verifies the raw PDF hash and MinerU source references, then uses pdfplumber to detect vector grids with centers inside the MinerU region. It reports nested detections separately. Grid absence is not proof of table absence, particularly for scanned or borderless tables.
 
-The reviewed fixture set includes original PDF pages where MinerU groups two tables into one region, adds a standalone notice to a table region, or labels prose as a table. It also includes ordinary merged-cell data. In-cell notices are part of their data rows. A visible warning elsewhere on the page is not evidence that it belongs to a particular row. Use source layout to distinguish these cases; neither `colspan` nor a notice label alone is sufficient.
+The reviewed fixture set includes original PDF pages where MinerU groups two tables into one region, adds a standalone notice to a table region, or labels prose as a table. It also includes ordinary merged-cell data. In-cell notices are part of their data rows. A visible warning elsewhere on the page is not evidence that it belongs to a particular row. Use source layout to distinguish these cases; neither `colspan` nor a notice label alone is sufficient. The layout audit exits nonzero when geometry disagrees with the reviewed labels. For example, on `3HAC052610-001` PDF page 54, pdfplumber detects a small grid in the warning icon, not a data table. Keep the PDF-reviewed label and report the discrepancy rather than tuning the detector to hide it.
 
 ## Stage reviewed table projections
 
@@ -69,7 +69,19 @@ The review plan assigns each source row once: to a table range with explicit hea
 
 For illustrated cases, the plan lists reviewed asset IDs in source order. An embedded image must match an asset occurrence at the same PDF page, parse part and source element. The staging verifier checks the local file's RGB pixel identity against that asset ID; it does not fetch an HTML URL. Cell and notice images keep the document-scoped asset ID, the zero-based Unicode offset in the normalized text, and source alternative text if present. This preserves the order of images and nearby text without inventing captions. It does not validate published S3 object references.
 
-The plan covers illustrated tables, a warning separated from a neighboring table, a two-row notice-only region, and footnotes recovered as prose. Cases with ambiguous occurrences, unresolved assets, unsupported media, crossing row spans, or explicitly deferred source structure are listed under `pending_reviews` with document, page, content ID and reason; none of that case's records are staged. The plan includes a warning that shares a rowspan across a boundary and a page where MinerU flattened a list: neither is rewritten from guesses. A stale content ID or invalid row assignment is a hard failure rather than a quiet omission. This is a reviewed sample, not automatic classification or corpus-wide publication.
+The plan covers illustrated tables, in-cell and standalone warnings, a two-row notice-only region, and footnotes recovered as prose. Cases with ambiguous occurrences, unresolved assets, unsupported media, crossing row spans, or explicit PDF review findings are listed under `pending_reviews` with document, page, content ID and reason; none of that case's records are staged. A source image can have a valid asset ID and still belong to the wrong row. A list that has lost its item boundaries is not reconstructed from punctuation or numbering guesses. A stale content ID or invalid row assignment is a hard failure rather than a quiet omission.
+
+### Check the reviewed outcomes
+
+```bash
+.venv/bin/python -m pipelines.robotics.curation.audit_projection_review \
+  robotics_library/curator_trials \
+  tests/robotics_knowledge/curation/quality_fixtures/table_projection_review_plan.json \
+  tests/robotics_knowledge/curation/quality_fixtures/table_projection_expectations.json \
+  > /tmp/robotics-table-projection-regression.json
+```
+
+The separate expectations file records the PDF findings and checks each staged case, not just totals. Accepted cases must match record kind and order, table row and header positions, and the cells containing images. Held cases must have the expected reason and no staged records. The check fails on missing or extra cases and unexpected outcomes; its report does not emit corpus text. This stratified sample is a regression check for reviewed boundaries, not an accuracy estimate or a corpus-wide publishing decision.
 
 ## Verify the projection in PostgreSQL
 
