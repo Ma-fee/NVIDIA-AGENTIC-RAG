@@ -51,6 +51,24 @@ A collection is bound to its configured embedding model. Use a new `ROBOTICS_IND
 
 ## Agent tool integration
 
+### Run with the official DeepSeek API
+
+Use `configs/config_web_robotics_deepseek.yml` for a local Agent API that uses [DeepSeek's official API](https://api-docs.deepseek.com/) for chat and the robotics library as its only search source. The default chat model is `deepseek-flash`; set `DEEPSEEK_MODEL` to use another official model that supports tool calling. Put `DEEPSEEK_API_KEY` in the ignored `deploy/.env`. Continue to use `SILICONFLOW_API_KEY` only for Qwen embeddings in the separate retrieval service. Do not reuse the SiliconFlow key for DeepSeek.
+
+Start the retrieval service first, then launch the Agent API from the repository root:
+
+```bash
+mkdir -p robotics_library/agent-environment
+./scripts/start_as_skill.sh --config_file configs/config_web_robotics_deepseek.yml \
+  --host 127.0.0.1 --port 8000
+curl --noproxy '*' -fsS http://127.0.0.1:8000/health
+curl --noproxy '*' -fsS http://127.0.0.1:8000/v1/data_sources
+```
+
+Set `ROBOTICS_RETRIEVAL_URL` if using a different loopback retrieval port. Check that `robotics_library` appears in the source list. Health and source listing do not test a model request. Treat this deployment as local and single-user. During a model-backed run, the query and retrieved excerpts may be sent to DeepSeek; confirm that this is permitted separately from embedding upload. Local Relay traces and checkpoints can contain research data; protect their state directory.
+
+### Register and verify the search plugin
+
 Install the NAT plugin in editable mode and make sure the retrieval service is running:
 
 ```bash

@@ -1,0 +1,84 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Local Agent API with official DeepSeek chat and only the robotics library as a data source.
+general:
+  use_uvloop: true
+  telemetry:
+    logging:
+      console:
+        _type: console
+        level: INFO
+  front_end:
+    _type: deep_researcher_api
+    runner_class: deep_researcher_api.plugin.DeepResearcherAPIWorker
+    db_url: ${NAT_JOB_STORE_DB_URL:-sqlite+aiosqlite:///./robotics_library/agent-environment/jobs.db}
+    expiry_seconds: 86400
+    cors:
+      allow_origin_regex: 'http://localhost(:\d+)?|http://127.0.0.1(:\d+)?'
+      allow_methods: [GET, POST, DELETE, OPTIONS]
+      allow_headers: ['*']
+      allow_credentials: true
+      expose_headers: ['*']
+
+llms:
+  deepseek_chat:
+    _type: openai
+    model_name: ${DEEPSEEK_MODEL:-deepseek-flash}
+    base_url: https://api.deepseek.com/v1
+    api_key: ${DEEPSEEK_API_KEY}
+    temperature: 0.2
+    max_tokens: 8192
+    max_retries: 2
+    extra_body:
+      thinking:
+        type: disabled
+
+functions:
+  data_sources:
+    _type: data_source_registry
+    sources:
+      - id: robotics_library
+        name: "Robotics Library"
+        description: "Search robot manuals for cited excerpts, tables, and images."
+        tools: [robotics_knowledge_search]
+
+  robotics_knowledge_search:
+    _type: robotics_knowledge_search
+    retrieval_url: ${ROBOTICS_RETRIEVAL_URL:-http://127.0.0.1:8765}
+    modality: text
+    top_k: 5
+
+  intent_classifier:
+    _type: intent_classifier
+    llm: deepseek_chat
+
+  clarifier_agent:
+    _type: clarifier_agent
+    llm: deepseek_chat
+    max_turns: 3
+
+  shallow_research_agent:
+    _type: shallow_research_agent
+    llm: deepseek_chat
+    max_llm_turns: 10
+    max_tool_iterations: 5
+
+  deep_research_agent:
+    _type: deep_research_agent
+    orchestrator_llm: deepseek_chat
+    enable_citation_verification: true
+
+workflow:
+  _type: chat_deepresearcher_agent
+  enable_escalation: true
+  enable_clarifier: true
+  use_async_deep_research: true
+  checkpoint_db: ${DEEP_RESEARCHER_CHECKPOINT_DB:-./robotics_library/agent-environment/checkpoints.db}
+  relay:
+    observability:
+      atof:
+        enabled: true
+        output_directory: ${ROBOTICS_AGENT_TRACE_DIR:-./robotics_library/agent-environment/traces}
+        filename: deep-researcher-relay.atof.jsonl
+        mode: append
