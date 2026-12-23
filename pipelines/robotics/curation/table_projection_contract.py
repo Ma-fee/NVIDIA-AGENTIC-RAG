@@ -13,6 +13,12 @@ from pydantic import Field
 from pydantic import model_validator
 
 _SHA256 = r"^[0-9a-f]{64}$"
+ASSET_ID = r"^img:[0-9a-f]{20}$"
+CONTENT_ID = r"^c:[0-9a-f]{20}$"
+RecordKind = Literal["table", "notice", "prose"]
+ReviewReason = Literal[
+    "image_unresolved", "unsupported_media", "ambiguous_occurrence", "crossing_span", "missing_source_structure"
+]
 
 
 class Contract(BaseModel):
@@ -24,11 +30,28 @@ class Source(Contract):
     pdf_page: int = Field(gt=0)
 
 
-class Cell(Contract):
+class ImageRef(Contract):
+    asset_id: str = Field(pattern=ASSET_ID)
+    offset: int = Field(ge=0)
+    alt: str = ""
+
+
+class RichText(Contract):
+    text: str
+    images: list[ImageRef] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def check_image_offsets(self) -> RichText:
+        offsets = [image.offset for image in self.images]
+        if offsets != sorted(offsets) or any(offset > len(self.text) for offset in offsets):
+            raise ValueError("Image offsets must be ordered Unicode positions within the text")
+        return self
+
+
+class Cell(RichText):
     column: int = Field(gt=0)
     row_span: int = Field(gt=0)
     column_span: int = Field(gt=0)
-    text: str
 
 
 class Row(Contract):
@@ -44,19 +67,32 @@ class Table(Contract):
     rows: list[Row] = Field(min_length=1)
 
 
-class Notice(Contract):
-    kind: Literal["notice"] = "notice"
+class TextRecord(RichText):
     record_id: str = Field(pattern=_SHA256)
     source: Source
     text: str = Field(min_length=1)
 
 
+class Notice(TextRecord):
+    kind: Literal["notice"] = "notice"
+
+
+class Prose(TextRecord):
+    kind: Literal["prose"] = "prose"
+
+
+class PendingReview(Source):
+    content_id: str = Field(pattern=CONTENT_ID)
+    reason: ReviewReason
+
+
 class StagingBundle(Contract):
-    projection_version: Literal[1]
+    projection_version: Literal[2]
     staging_only: Literal[True]
     source_cases: int = Field(gt=0)
-    counts: dict[Literal["table", "notice"], int]
-    records: list[Annotated[Table | Notice, Field(discriminator="kind")]] = Field(min_length=1)
+    counts: dict[RecordKind, int]
+    records: list[Annotated[Table | Notice | Prose, Field(discriminator="kind")]]
+    pending_reviews: list[PendingReview]
 
     @model_validator(mode="after")
     def check_inventory(self) -> StagingBundle:

@@ -8,15 +8,17 @@ import json
 import os
 import shlex
 import subprocess
+from collections import defaultdict
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import psycopg
+from psycopg.types.json import Jsonb
 
-from pipelines.robotics.curation.table_projection_contract import Notice
 from pipelines.robotics.curation.table_projection_contract import StagingBundle
 from pipelines.robotics.curation.table_projection_contract import Table
+from pipelines.robotics.curation.table_projection_contract import TextRecord
 
 _SCHEMA = Path(__file__).with_name("table_projection_staging.sql")
 _PORT = 5432  # private Unix socket only; the server has no TCP listener
@@ -98,59 +100,79 @@ def read_page(db: psycopg.Connection, document_id: str, page: int) -> list[dict]
         result[0]
         for result in db.execute(
             """SELECT payload FROM pg_temp.projection_page_records
-               WHERE document_id = %s AND pdf_page = %s ORDER BY record_id""",
+               WHERE document_id = %s AND pdf_page = %s ORDER BY ordinal""",
             (document_id, page),
         )
     ]
 
 
 def verify_bundle(db: psycopg.Connection, bundle: StagingBundle) -> dict:
+    if not bundle.records:
+        raise ValueError("No accepted records to verify")
     db.execute(_SCHEMA.read_text(encoding="utf-8"))
     rows = []
     cells = []
+    image_refs = 0
     for record in bundle.records:
         if isinstance(record, Table):
             for row in record.rows:
                 rows.append((record.record_id, row.number, row.role))
-                cells.extend(
-                    (record.record_id, row.number, cell.column, cell.row_span, cell.column_span, cell.text)
-                    for cell in row.cells
-                )
+                for cell in row.cells:
+                    image_refs += len(cell.images)
+                    cells.append(
+                        (
+                            record.record_id,
+                            row.number,
+                            cell.column,
+                            cell.row_span,
+                            cell.column_span,
+                            cell.text,
+                            Jsonb([image.model_dump() for image in cell.images]),
+                        )
+                    )
+        else:
+            image_refs += len(record.images)
     with db.cursor() as cursor:
         cursor.executemany(
-            """INSERT INTO pg_temp.projection_records (record_id, document_id, pdf_page, kind, notice_text)
-               VALUES (%s, %s, %s, %s, %s)""",
+            """INSERT INTO pg_temp.projection_records
+               (record_id, document_id, pdf_page, ordinal, kind, text_content, images)
+               VALUES (%s, %s, %s, %s, %s, %s, %s)""",
             [
                 (
                     record.record_id,
                     record.source.document_id,
                     record.source.pdf_page,
+                    ordinal,
                     record.kind,
-                    record.text if isinstance(record, Notice) else None,
+                    record.text if isinstance(record, TextRecord) else None,
+                    Jsonb([image.model_dump() for image in record.images] if isinstance(record, TextRecord) else []),
                 )
-                for record in bundle.records
+                for ordinal, record in enumerate(bundle.records, 1)
             ],
         )
         cursor.executemany("INSERT INTO pg_temp.projection_rows (record_id, row_number, role) VALUES (%s,%s,%s)", rows)
         cursor.executemany(
             """INSERT INTO pg_temp.projection_cells
-               (record_id, row_number, column_number, row_span, column_span, cell_text) VALUES (%s,%s,%s,%s,%s,%s)""",
+               (record_id, row_number, column_number, row_span, column_span, cell_text, images)
+               VALUES (%s,%s,%s,%s,%s,%s,%s)""",
             cells,
         )
     _check_geometry(db)
-    pages = {(record.source.document_id, record.source.pdf_page) for record in bundle.records}
-    actual = {record["record_id"]: record for document, page in pages for record in read_page(db, document, page)}
-    expected = {record.record_id: record.model_dump() for record in bundle.records}
-    if len(actual) != len(expected) or actual != expected:
-        raise ValueError("Page readback does not exactly match the staged bundle")
+    expected = defaultdict(list)
+    for record in bundle.records:
+        expected[(record.source.document_id, record.source.pdf_page)].append(record.model_dump())
+    if any(read_page(db, *page) != payload for page, payload in expected.items()):
+        raise ValueError("Ordered page readback does not exactly match the staged bundle")
     return {
         "projection_version": bundle.projection_version,
         "staging_only": True,
-        "records": len(actual),
-        "source_pages": len(pages),
+        "records": len(bundle.records),
+        "source_pages": len(expected),
+        "pending_reviews": len(bundle.pending_reviews),
         "counts": bundle.counts,
         "rows": len(rows),
         "anchored_cells": len(cells),
+        "image_refs": image_refs,
         "exact_page_readback": True,
     }
 

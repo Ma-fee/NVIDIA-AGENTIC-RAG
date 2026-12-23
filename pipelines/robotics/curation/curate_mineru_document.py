@@ -27,6 +27,8 @@ from PIL import ImageChops
 from PIL import ImageStat
 from pypdf import PdfReader
 
+from pipelines.robotics.curation.image_identity import pixel_digest
+
 REPO = Path(__file__).resolve().parents[3]
 ROOT = Path(os.environ.get("ROBOTICS_DATA_ROOT", REPO / "robotics_library")).resolve()
 CURATOR = Path(os.environ.get("ROBOTICS_CURATOR_SOURCE", REPO.parent / "Curator" / "nemo_curator"))
@@ -92,7 +94,7 @@ def sha(data):
 def image_fingerprint(path):
     with Image.open(path) as image:
         rgb = image.convert("RGB")
-        pixel_hash = sha(f"{rgb.width}x{rgb.height}:".encode() + rgb.tobytes())
+        pixel_hash = pixel_digest(rgb)
         thumb = rgb.resize((32, 32), Image.Resampling.LANCZOS)
         return rgb.size, pixel_hash, thumb
 

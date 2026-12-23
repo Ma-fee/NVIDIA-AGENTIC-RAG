@@ -29,7 +29,6 @@ ROOT = Path(os.environ.get("ROBOTICS_DATA_ROOT", REPO / "robotics_library")).res
 SOURCE = ROOT / "pdf_originals"
 PARSED = ROOT / "parsed"
 CURATED = ROOT / "curator_trials"
-CURATE_ONE = Path(__file__).with_name("curate_mineru_document.py")
 
 
 def file_sha256(path: Path) -> str:
@@ -134,7 +133,8 @@ def main() -> int:
         print(f"[{index}/{len(eligible)}] CURATING {pdf.name}", flush=True)
         command = [
             sys.executable,
-            str(CURATE_ONE),
+            "-m",
+            "pipelines.robotics.curation.curate_mineru_document",
             str(parts_dir),
             str(pdf),
             "--output",

@@ -43,7 +43,7 @@ setsid .venv/bin/python -u pipelines/robotics/parsing/mineru_watchdog.py \
   --source-root robotics_library --document-id <pdf-sha256>
 
 # Curate one complete parsed document; auto-syncs when output is under curator_trials/
-.venv/bin/python pipelines/robotics/curation/curate_mineru_document.py \
+.venv/bin/python -m pipelines.robotics.curation.curate_mineru_document \
   <parts-dir> <pdf> --output robotics_library/curator_trials/<name>
 
 # Preview and then curate all completed, not-yet-curated PDFs and sync them

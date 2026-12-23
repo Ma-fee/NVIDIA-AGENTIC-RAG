@@ -103,10 +103,11 @@ def test_main_skips_curated_and_continues_after_failure(tmp_path, monkeypatch):
 
     def run(command, **kwargs):
         calls.append((command, kwargs))
-        return SimpleNamespace(returncode=1 if command[3].endswith("a.pdf") else 0)
+        return SimpleNamespace(returncode=1 if command[4].endswith("a.pdf") else 0)
 
     monkeypatch.setattr(batch.subprocess, "run", run)
     assert batch.main() == 1
-    assert [Path(command[3]).name for command, _ in calls] == ["a.pdf", "c.pdf"]
+    assert all(command[1:3] == ["-m", "pipelines.robotics.curation.curate_mineru_document"] for command, _ in calls)
+    assert [Path(command[4]).name for command, _ in calls] == ["a.pdf", "c.pdf"]
     assert all("--sync" in command for command, _ in calls)
     assert all(kwargs["env"]["ROBOTICS_DATA_ROOT"] == str(tmp_path) for _, kwargs in calls)

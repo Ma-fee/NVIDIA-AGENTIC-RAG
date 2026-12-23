@@ -10,7 +10,9 @@ import pytest
 from pydantic import ValidationError
 
 from pipelines.robotics.curation.table_projection_contract import Cell
+from pipelines.robotics.curation.table_projection_contract import ImageRef
 from pipelines.robotics.curation.table_projection_contract import Notice
+from pipelines.robotics.curation.table_projection_contract import Prose
 from pipelines.robotics.curation.table_projection_contract import Row
 from pipelines.robotics.curation.table_projection_contract import Source
 from pipelines.robotics.curation.table_projection_contract import StagingBundle
@@ -41,28 +43,31 @@ def postgres():
 
 def sample_bundle() -> StagingBundle:
     source = Source(document_id="a" * 64, pdf_page=2)
+    image = ImageRef(asset_id="img:" + "d" * 20, offset=0)
     table = Table(
-        record_id="1" * 64,
+        record_id="4" * 64,
         source=source,
         rows=[
             Row(
                 number=1,
                 role="header",
-                cells=[Cell(column=1, row_span=1, column_span=2, text="部件")],
+                cells=[Cell(column=1, row_span=1, column_span=2, text="部件", images=[image])],
             ),
             Row(number=2, role="data", cells=[Cell(column=2, row_span=1, column_span=1, text="001")]),
         ],
     )
     return StagingBundle(
-        projection_version=1,
+        projection_version=2,
         staging_only=True,
         source_cases=2,
-        counts={"table": 1, "notice": 2},
+        counts={"table": 1, "notice": 2, "prose": 1},
         records=[
             table,
-            Notice(record_id="2" * 64, source=source, text="注意：核对源文档。"),
+            Notice(record_id="2" * 64, source=source, text="注意：核对源文档。", images=[image]),
+            Prose(record_id="1" * 64, source=source, text="Context\nPlain text"),
             Notice(record_id="3" * 64, source=Source(document_id="b" * 64, pdf_page=2), text="Other document"),
         ],
+        pending_reviews=[],
     )
 
 
@@ -79,7 +84,8 @@ def test_postgres_roundtrip_is_page_scoped_and_preserves_text(postgres):
     with postgres.transaction():
         result = verify_bundle(postgres, bundle)
         assert result["exact_page_readback"] is True
-        assert read_page(postgres, "a" * 64, 2) == [record.model_dump() for record in bundle.records[:2]]
+        assert result["image_refs"] == 2
+        assert read_page(postgres, "a" * 64, 2) == [record.model_dump() for record in bundle.records[:3]]
         assert read_page(postgres, "a" * 64, 3) == []
         assert postgres.execute("SELECT inet_server_addr()").fetchone() == (None,)
     with postgres.transaction():

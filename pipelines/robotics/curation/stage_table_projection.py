@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
-"""Build a staging-only, typed projection from explicitly reviewed table rows."""
+"""Build a staging-only projection from explicitly reviewed table rows."""
 
 from __future__ import annotations
 
@@ -9,39 +9,111 @@ from collections import Counter
 from collections import defaultdict
 from hashlib import sha256
 from pathlib import Path
+from pathlib import PurePosixPath
+from typing import Annotated
 
+from bs4 import CData
+from bs4 import NavigableString
+from bs4 import Tag
+from PIL import Image
 from pydantic import Field
 
+from pipelines.robotics.curation.image_identity import pixel_digest
 from pipelines.robotics.curation.mineru_table_html import MEDIA_SELECTOR
-from pipelines.robotics.curation.mineru_table_html import cell_text
 from pipelines.robotics.curation.mineru_table_html import expand_cell_tokens
 from pipelines.robotics.curation.mineru_table_html import single_table
+from pipelines.robotics.curation.table_projection_contract import ASSET_ID
+from pipelines.robotics.curation.table_projection_contract import CONTENT_ID
 from pipelines.robotics.curation.table_projection_contract import Cell
 from pipelines.robotics.curation.table_projection_contract import Contract
+from pipelines.robotics.curation.table_projection_contract import ImageRef
 from pipelines.robotics.curation.table_projection_contract import Notice
+from pipelines.robotics.curation.table_projection_contract import PendingReview
+from pipelines.robotics.curation.table_projection_contract import Prose
+from pipelines.robotics.curation.table_projection_contract import ReviewReason
 from pipelines.robotics.curation.table_projection_contract import Row
 from pipelines.robotics.curation.table_projection_contract import Source
 from pipelines.robotics.curation.table_projection_contract import StagingBundle
 from pipelines.robotics.curation.table_projection_contract import Table
 
+_AssetID = Annotated[str, Field(pattern=ASSET_ID)]
 
-class ReviewGroup(Contract):
+
+class RowRange(Contract):
     first_row: int = Field(gt=0)
     last_row: int = Field(gt=0)
+
+
+class ReviewGroup(RowRange):
     header_rows: list[int]
 
 
 class ReviewCase(Source):
-    content_id: str = Field(pattern=r"^c:[0-9a-f]{20}$")
-    tables: list[ReviewGroup] = Field(min_length=1)
+    content_id: str = Field(pattern=CONTENT_ID)
+    tables: list[ReviewGroup] = Field(default_factory=list)
+    notices: list[RowRange] = Field(default_factory=list)
+    prose_rows: list[int] = Field(default_factory=list)
     spacer_rows: list[int] = Field(default_factory=list)
-    notice_rows: list[int] = Field(default_factory=list)
+    image_asset_ids: list[_AssetID] = Field(default_factory=list)
+    defer: ReviewReason | None = None
 
 
-def _anchored_cells(html: str) -> list[list[Cell]]:
-    table = single_table(html)
-    if table.select_one(MEDIA_SELECTOR):
-        raise ValueError("Media requires independent asset resolution before staging")
+class ReviewRequired(ValueError):
+    def __init__(self, reason: ReviewReason, message: str):
+        super().__init__(message)
+        self.reason = reason
+
+
+def _image_bindings(table: Tag, case: ReviewCase, asset_candidates: dict[str, set[str]]) -> dict[int, str]:
+    bindings = {}
+    for tag in table.select(MEDIA_SELECTOR + ", picture, source, track"):
+        if tag.name != "img" or tag.find_parent(["td", "th"]) is None or tag.has_attr("srcset"):
+            raise ReviewRequired("unsupported_media", "Unsupported media requires source review")
+        src = tag.get("src")
+        candidates = asset_candidates.get(src, set()) if isinstance(src, str) else set()
+        if len(candidates) != 1:
+            raise ReviewRequired("image_unresolved", "Media requires one matching asset at the source occurrence")
+        bindings[id(tag)] = next(iter(candidates))
+    if list(bindings.values()) != case.image_asset_ids:
+        raise ReviewRequired("image_unresolved", "Media requires reviewed asset IDs in source order")
+    return bindings
+
+
+def _join_parts(parts: list[tuple[str, list[ImageRef]]], separator: str) -> tuple[str, list[ImageRef]]:
+    text = ""
+    images = []
+    for content, refs in parts:
+        if text and content:
+            text += separator
+        images.extend(ref.model_copy(update={"offset": len(text) + ref.offset}) for ref in refs)
+        text += content
+    return text, images
+
+
+def _cell_content(cell: Tag, bindings: dict[int, str]) -> tuple[str, list[ImageRef]]:
+    # Normalize whitespace and preserve the positions of embedded images.
+    # Do not add spaces at arbitrary inline markup boundaries (e.g. <b>).
+    lines = []
+    runs = []
+    pending = []
+    for node in cell.descendants:
+        if type(node) in (NavigableString, CData):
+            pending.append(str(node))
+        elif isinstance(node, Tag) and node.name in {"br", "img"}:
+            runs.append((" ".join("".join(pending).split()), []))
+            pending.clear()
+            if node.name == "br":
+                lines.append(_join_parts(runs, " "))
+                runs.clear()
+            else:
+                alt = " ".join(str(node.get("alt", "")).split())
+                runs.append(("", [ImageRef(asset_id=bindings[id(node)], offset=0, alt=alt)]))
+    runs.append((" ".join("".join(pending).split()), []))
+    lines.append(_join_parts(runs, " "))
+    return _join_parts(lines, "\n")
+
+
+def _anchored_cells(table: Tag, bindings: dict[int, str]) -> list[list[Cell]]:
     rows = table.find_all("tr")
     grid, originals = expand_cell_tokens(table)
     if len(grid) != len(rows):
@@ -67,49 +139,105 @@ def _anchored_cells(html: str) -> list[list[Cell]]:
             or width != int(cell.get("colspan", 1))
         ):
             raise ValueError("Expanded cell geometry differs from source spans")
-        result[y].append(Cell(column=x + 1, row_span=height, column_span=width, text=cell_text(cell)))
+        text, images = _cell_content(cell, bindings)
+        result[y].append(Cell(column=x + 1, row_span=height, column_span=width, text=text, images=images))
     return [sorted(row, key=lambda cell: cell.column) for row in result]
 
 
-def project(html: str, case: ReviewCase) -> list[Table | Notice]:
-    content_id = "c:" + sha256(("table\0" + html).encode()).hexdigest()[:20]
-    if content_id != case.content_id:
-        raise ValueError("Reviewed content ID does not match table HTML")
-    anchored = _anchored_cells(html)
-    assigned = Counter([*case.spacer_rows, *case.notice_rows])
-    for group in case.tables:
+def _groups(case: ReviewCase, anchored: list[list[Cell]]) -> list[tuple[str, RowRange]]:
+    groups = [
+        *(("table", group) for group in case.tables),
+        *(("notice", group) for group in case.notices),
+        *(("prose", RowRange(first_row=n, last_row=n)) for n in case.prose_rows),
+        *(("spacer", RowRange(first_row=n, last_row=n)) for n in case.spacer_rows),
+    ]
+    assigned: Counter[int] = Counter()
+    for _, group in groups:
         if not 1 <= group.first_row <= group.last_row <= len(anchored):
-            raise ValueError("Invalid reviewed table row range")
+            raise ValueError("Invalid reviewed row range")
         included = range(group.first_row, group.last_row + 1)
-        if set(group.header_rows) - set(included):
+        if isinstance(group, ReviewGroup) and set(group.header_rows) - set(included):
             raise ValueError("Header is outside the reviewed table range")
         assigned.update(included)
     if assigned != Counter(range(1, len(anchored) + 1)):
         raise ValueError("Review must assign every source row exactly once")
-    non_table_rows = [*case.spacer_rows, *case.notice_rows]
-    if any(len(anchored[n - 1]) != 1 or anchored[n - 1][0].row_span != 1 for n in non_table_rows):
-        raise ValueError("Expected one independent cell in each reviewed spacer or notice row")
-    if any(anchored[n - 1][0].text for n in case.spacer_rows):
-        raise ValueError("Cannot skip a spacer containing text")
+    return sorted(groups, key=lambda entry: entry[1].first_row)
 
+
+def project(
+    html: str, case: ReviewCase, asset_candidates: dict[str, set[str]] | None = None
+) -> list[Table | Notice | Prose]:
+    content_id = "c:" + sha256(("table\0" + html).encode()).hexdigest()[:20]
+    if content_id != case.content_id:
+        raise ValueError("Reviewed content ID does not match table HTML")
+    if case.defer:
+        raise ReviewRequired(case.defer, "Case explicitly deferred by source review")
+    table = single_table(html)
+    anchored = _anchored_cells(table, _image_bindings(table, case, asset_candidates or {}))
     source = Source(document_id=case.document_id, pdf_page=case.pdf_page)
-
-    def record_id(kind: str, row: int) -> str:
-        evidence = f"table-projection-v1:{source.document_id}:{source.pdf_page}:{case.content_id}:{kind}:{row}"
-        return sha256(evidence.encode()).hexdigest()
-
     records = []
-    for group in case.tables:
+    for kind, group in _groups(case, anchored):
         rows = []
         for n in range(group.first_row, group.last_row + 1):
             cells = anchored[n - 1]
             if any(n + cell.row_span - 1 > group.last_row for cell in cells):
-                raise ValueError("A cell spans across a reviewed table boundary")
-            rows.append(Row(number=len(rows) + 1, role="header" if n in group.header_rows else "data", cells=cells))
-        records.append(Table(record_id=record_id("table", group.first_row), source=source, rows=rows))
-    for n in case.notice_rows:
-        records.append(Notice(record_id=record_id("notice", n), source=source, text=anchored[n - 1][0].text))
+                raise ReviewRequired("crossing_span", "A cell spans across a reviewed boundary")
+            header = isinstance(group, ReviewGroup) and n in group.header_rows
+            rows.append(Row(number=len(rows) + 1, role="header" if header else "data", cells=cells))
+        # The record ID namespace is independent of the staging bundle schema version.
+        evidence = (
+            f"table-projection-v1:{source.document_id}:{source.pdf_page}:{case.content_id}:{kind}:{group.first_row}"
+        )
+        record_id = sha256(evidence.encode()).hexdigest()
+        if kind == "table":
+            records.append(Table(record_id=record_id, source=source, rows=rows))
+            continue
+        if kind in {"notice", "spacer"} and any(len(row.cells) != 1 for row in rows):
+            raise ValueError("Reviewed spacer and notice rows must contain one independent cell")
+        text, images = _join_parts([(cell.text, cell.images) for row in rows for cell in row.cells], "\n")
+        if kind == "spacer":
+            if text or images:
+                raise ValueError("Cannot skip a spacer containing text or images")
+        elif kind == "notice":
+            records.append(Notice(record_id=record_id, source=source, text=text, images=images))
+        else:
+            records.append(Prose(record_id=record_id, source=source, text=text, images=images))
+    if not records:
+        raise ValueError("Review must produce at least one record")
     return records
+
+
+def _occurrence_assets(directory: Path, location: dict) -> dict[str, set[str]]:
+    part = location.get("part")
+    index = location.get("element_index")
+    if not isinstance(part, str) or type(index) is not int:
+        return {}
+    matches = defaultdict(set)
+    try:
+        with (directory / "image_assets.jsonl").open(encoding="utf-8") as stream:
+            for line in stream:
+                asset = json.loads(line)
+                for occurrence in asset["occurrences"]:
+                    if any(occurrence.get(key) != location[key] for key in ("part", "element_index", "pdf_page")):
+                        continue
+                    path = Path(occurrence["source"])
+                    # Match the local curated occurrence, never open a path supplied by HTML.
+                    if path.parts[-4:-1] == (part, "output", "images"):
+                        matches[str(PurePosixPath("images", path.name))].add((path, asset["asset_id"]))
+    except FileNotFoundError:
+        return {}
+    found = {}
+    for src, candidates in matches.items():
+        if len(candidates) != 1:
+            continue
+        path, asset_id = next(iter(candidates))
+        try:
+            with Image.open(path) as image:
+                if asset_id == "img:" + pixel_digest(image.convert("RGB"))[:20]:
+                    found[src] = {asset_id}
+        except (OSError, Image.DecompressionBombError):
+            continue
+    return found
 
 
 def stage(curator_root: Path, cases: list[ReviewCase]) -> dict:
@@ -118,24 +246,47 @@ def stage(curator_root: Path, cases: list[ReviewCase]) -> dict:
         report = json.loads(path.read_text(encoding="utf-8"))
         directories[report["pdf_sha256"]].append((path.parent, report["pdf_pages"]))
     records = []
+    pending = []
+    reviewed = set()
     for case in cases:
+        key = case.document_id, case.pdf_page, case.content_id
+        if key in reviewed:
+            raise ValueError("Duplicate review case")
+        reviewed.add(key)
         matches = directories[case.document_id]
         if len(matches) != 1 or case.pdf_page > matches[0][1]:
             raise ValueError("Expected exactly one curation report covering the reviewed page")
-        with (matches[0][0] / "chunks.jsonl").open(encoding="utf-8") as stream:
+        directory = matches[0][0]
+        with (directory / "chunks.jsonl").open(encoding="utf-8") as stream:
             chunks = [chunk for line in stream if (chunk := json.loads(line))["content_id"] == case.content_id]
         if len(chunks) != 1 or chunks[0]["kind"] != "table":
             raise ValueError("Expected exactly one reviewed table chunk")
-        pages = {source["pdf_page"] for occurrence in chunks[0]["occurrences"] for source in occurrence["sources"]}
-        if case.pdf_page not in pages:
+        locations = [
+            source
+            for occurrence in chunks[0]["occurrences"]
+            for source in occurrence["sources"]
+            if source["pdf_page"] == case.pdf_page
+        ]
+        if not locations:
             raise ValueError("Table chunk has no source reference on the reviewed page")
-        records.extend(project(chunks[0]["text"], case))
+        try:
+            if len(locations) != 1:
+                raise ReviewRequired("ambiguous_occurrence", "Expected a single occurrence on the reviewed page")
+            assets = _occurrence_assets(directory, locations[0]) if case.image_asset_ids and not case.defer else {}
+            records.extend(project(chunks[0]["text"], case, assets))
+        except ReviewRequired as exc:
+            pending.append(
+                PendingReview(
+                    document_id=case.document_id, pdf_page=case.pdf_page, content_id=case.content_id, reason=exc.reason
+                )
+            )
     return StagingBundle(
-        projection_version=1,
+        projection_version=2,
         staging_only=True,
         source_cases=len(cases),
         counts=dict(Counter(record.kind for record in records)),
         records=records,
+        pending_reviews=pending,
     ).model_dump()
 
 

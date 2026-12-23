@@ -6,11 +6,13 @@ CREATE TEMP TABLE projection_records (
     record_id text PRIMARY KEY CHECK (record_id ~ '^[0-9a-f]{64}$'),
     document_id text NOT NULL CHECK (document_id ~ '^[0-9a-f]{64}$'),
     pdf_page integer NOT NULL CHECK (pdf_page > 0),
-    kind text NOT NULL CHECK (kind IN ('table', 'notice')),
-    notice_text text,
+    ordinal integer UNIQUE NOT NULL CHECK (ordinal > 0),
+    kind text NOT NULL CHECK (kind IN ('table', 'notice', 'prose')),
+    text_content text,
+    images jsonb NOT NULL CHECK (jsonb_typeof(images) = 'array'),
     UNIQUE (record_id, kind),
-    CHECK ((kind = 'table' AND notice_text IS NULL) OR
-           (kind = 'notice' AND notice_text IS NOT NULL AND length(btrim(notice_text)) > 0))
+    CHECK ((kind = 'table' AND text_content IS NULL AND images = '[]'::jsonb) OR
+           (kind IN ('notice', 'prose') AND text_content IS NOT NULL AND length(btrim(text_content)) > 0))
 ) ON COMMIT DROP;
 
 CREATE INDEX projection_records_source_page ON pg_temp.projection_records (document_id, pdf_page);
@@ -31,6 +33,7 @@ CREATE TEMP TABLE projection_cells (
     row_span integer NOT NULL CHECK (row_span > 0),
     column_span integer NOT NULL CHECK (column_span > 0),
     cell_text text NOT NULL,
+    images jsonb NOT NULL CHECK (jsonb_typeof(images) = 'array'),
     PRIMARY KEY (record_id, row_number, column_number),
     FOREIGN KEY (record_id, row_number) REFERENCES pg_temp.projection_rows (record_id, row_number)
 ) ON COMMIT DROP;
@@ -39,13 +42,13 @@ CREATE TEMP VIEW projection_page_records AS
 SELECT
     record.document_id,
     record.pdf_page,
-    record.record_id,
+    record.ordinal,
     jsonb_build_object(
         'record_id', record.record_id,
         'kind', record.kind,
         'source', jsonb_build_object('document_id', record.document_id, 'pdf_page', record.pdf_page)
-    ) || CASE record.kind
-        WHEN 'notice' THEN jsonb_build_object('text', record.notice_text)
+    ) || CASE WHEN record.kind <> 'table'
+        THEN jsonb_build_object('text', record.text_content, 'images', record.images)
         ELSE jsonb_build_object('rows', (
             SELECT jsonb_agg(jsonb_build_object(
                 'number', projected_row.row_number,
@@ -55,7 +58,8 @@ SELECT
                         'column', cell.column_number,
                         'row_span', cell.row_span,
                         'column_span', cell.column_span,
-                        'text', cell.cell_text
+                        'text', cell.cell_text,
+                        'images', cell.images
                     ) ORDER BY cell.column_number)
                     FROM pg_temp.projection_cells AS cell
                     WHERE cell.record_id = projected_row.record_id AND cell.row_number = projected_row.row_number
