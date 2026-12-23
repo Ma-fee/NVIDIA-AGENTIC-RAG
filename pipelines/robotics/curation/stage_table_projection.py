@@ -9,25 +9,20 @@ from collections import Counter
 from collections import defaultdict
 from hashlib import sha256
 from pathlib import Path
-from typing import Literal
 
-from pydantic import BaseModel
-from pydantic import ConfigDict
 from pydantic import Field
 
 from pipelines.robotics.curation.mineru_table_html import MEDIA_SELECTOR
 from pipelines.robotics.curation.mineru_table_html import cell_text
 from pipelines.robotics.curation.mineru_table_html import expand_cell_tokens
 from pipelines.robotics.curation.mineru_table_html import single_table
-
-
-class Contract(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-
-class Source(Contract):
-    document_id: str = Field(pattern=r"^[0-9a-f]{64}$")
-    pdf_page: int = Field(gt=0)
+from pipelines.robotics.curation.table_projection_contract import Cell
+from pipelines.robotics.curation.table_projection_contract import Contract
+from pipelines.robotics.curation.table_projection_contract import Notice
+from pipelines.robotics.curation.table_projection_contract import Row
+from pipelines.robotics.curation.table_projection_contract import Source
+from pipelines.robotics.curation.table_projection_contract import StagingBundle
+from pipelines.robotics.curation.table_projection_contract import Table
 
 
 class ReviewGroup(Contract):
@@ -41,33 +36,6 @@ class ReviewCase(Source):
     tables: list[ReviewGroup] = Field(min_length=1)
     spacer_rows: list[int] = Field(default_factory=list)
     notice_rows: list[int] = Field(default_factory=list)
-
-
-class Cell(Contract):
-    column: int = Field(gt=0)
-    row_span: int = Field(gt=0)
-    column_span: int = Field(gt=0)
-    text: str
-
-
-class Row(Contract):
-    number: int = Field(gt=0)
-    role: Literal["header", "data"]
-    cells: list[Cell]
-
-
-class Table(Contract):
-    kind: Literal["table"] = "table"
-    record_id: str
-    source: Source
-    rows: list[Row] = Field(min_length=1)
-
-
-class Notice(Contract):
-    kind: Literal["notice"] = "notice"
-    record_id: str
-    source: Source
-    text: str = Field(min_length=1)
 
 
 def _anchored_cells(html: str) -> list[list[Cell]]:
@@ -162,15 +130,13 @@ def stage(curator_root: Path, cases: list[ReviewCase]) -> dict:
         if case.pdf_page not in pages:
             raise ValueError("Table chunk has no source reference on the reviewed page")
         records.extend(project(chunks[0]["text"], case))
-    if len({record.record_id for record in records}) != len(records):
-        raise ValueError("Duplicate projected record IDs")
-    return {
-        "projection_version": 1,
-        "staging_only": True,
-        "source_cases": len(cases),
-        "counts": dict(Counter(record.kind for record in records)),
-        "records": [record.model_dump() for record in records],
-    }
+    return StagingBundle(
+        projection_version=1,
+        staging_only=True,
+        source_cases=len(cases),
+        counts=dict(Counter(record.kind for record in records)),
+        records=records,
+    ).model_dump()
 
 
 def main() -> int:

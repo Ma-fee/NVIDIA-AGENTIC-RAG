@@ -67,4 +67,15 @@ The reviewed fixture set includes original PDF pages where MinerU groups two tab
 
 The staging command takes an explicit review plan, checks the source content ID and page reference, and requires each original row to be assigned exactly once. It writes a JSON bundle to stdout with stable IDs, source document and page, ordered rows, explicitly reviewed header roles, anchored cell text and spans, and separate notice records. It rejects media, changed content, unassigned rows, nonempty spacers, and spans crossing a reviewed table boundary. It does not project raw HTML or parser-specific metadata. The five text-only review cases stage seven tables and one independent notice. Illustrated tables and prose regions are outside this staging plan; they are not omitted from or altered in the formal corpus.
 
-The bundle is **staging-only**. PostgreSQL has no published table projection yet. Before promotion, validate image asset references and non-table text handling, then implement a catalog projection for accepted records. The future retrieval adapter should read that typed projection without reparsing MinerU output. Keep source references in the formal records; preserve detailed review and parser evidence offline. Validate retrieval separately before any index cutover or external embedding calls.
+## Verify the projection in PostgreSQL
+
+Pass a staged bundle to the PostgreSQL round-trip check. It requires PostgreSQL server binaries (`initdb`, `pg_ctl`) and a non-root OS user:
+
+```bash
+.venv/bin/python -m pipelines.robotics.storage.verify_table_projection_postgres \
+  /tmp/robotics-table-projection-v1.json --postgres-bin "$(pg_config --bindir)"
+```
+
+The command starts a disposable PostgreSQL cluster on a private Unix socket with TCP disabled. It does not read `deploy/.env` or connect to the formal library. It checks the bundle schema, loads temporary record, row and cell tables, and verifies foreign keys, ordered row numbering and non-overlapping, in-bounds spans. Then it reads back records by document ID and PDF page and compares the normalized payloads exactly, including cell text and independent notices. The cluster is shut down and removed on exit; the summary contains counts, not corpus text. The integration tests run when local server binaries are available (set `ROBOTICS_TEST_POSTGRES_BIN` to select them).
+
+The bundle and PostgreSQL check are **staging-only**. PostgreSQL has no published table projection yet. Before promotion, validate image asset references and non-table text handling, then implement a catalog projection for accepted records. The future retrieval adapter should read that typed projection without reparsing MinerU output. Keep source references in the formal records; preserve detailed review and parser evidence offline. Validate retrieval separately before any index cutover or external embedding calls.
