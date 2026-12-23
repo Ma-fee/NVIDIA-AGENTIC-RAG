@@ -28,6 +28,7 @@ from PIL import ImageStat
 from pypdf import PdfReader
 
 from pipelines.robotics.curation.image_identity import pixel_digest
+from pipelines.robotics.parsing.mineru_local_parts import iter_verified_parts
 
 REPO = Path(__file__).resolve().parents[3]
 ROOT = Path(os.environ.get("ROBOTICS_DATA_ROOT", REPO / "robotics_library")).resolve()
@@ -125,22 +126,12 @@ def main():
     args = ap.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     line_remover, newline, unicode_fix = load_curator_modifiers()
-    parts = []
-    for directory in sorted(args.parts_dir.glob("pages_*")):
-        state = json.loads((directory / "state.json").read_text())
-        if state.get("status") != "complete":
-            raise ValueError(f"Incomplete segment: {directory}")
-        content_files = list((directory / "output").glob("*_content_list.json"))
-        if len(content_files) != 1:
-            raise ValueError(f"Expected one content_list.json in {directory}")
-        parts.append((directory, state, json.loads(content_files[0].read_text())))
     pdf_pages = len(PdfReader(args.pdf).pages)
-    pages = [p for _, st, _ in parts for p in range(st["page_start"], st["page_end"] + 1)]
-    if pages != list(range(1, pdf_pages + 1)):
-        raise ValueError("Segments do not cover the full PDF exactly once")
     pdf_hash = sha(args.pdf.read_bytes())
-    if any(st.get("source_sha256") != pdf_hash for _, st, _ in parts):
-        raise ValueError("Input PDF does not match segment source hash")
+    parts = [
+        (args.parts_dir / part_name, {"page_start": start}, elements)
+        for part_name, start, elements in iter_verified_parts(args.parts_dir, pdf_hash, pdf_pages)
+    ]
     all_text = "\n".join(x.get("text", "") for _, _, data in parts for x in data if x.get("type") == "text")
     han = len(re.findall(r"[\u4e00-\u9fff]", all_text))
     latin = len(re.findall(r"[A-Za-z]", all_text))

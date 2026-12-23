@@ -26,6 +26,7 @@ from pipelines.robotics.curation.stage_table_projection import stage
 from pipelines.robotics.curation.table_projection_contract import CONTENT_ID
 from pipelines.robotics.curation.table_projection_contract import Contract
 from pipelines.robotics.curation.table_projection_contract import StagingBundle
+from pipelines.robotics.parsing.mineru_local_parts import iter_verified_parts
 
 
 class IndexedPDF(Contract, extra="ignore"):
@@ -65,41 +66,16 @@ def _location(page, part, index, bbox, pages: int) -> Location:
 
 def _raw_locations(parts: Path, doc: str, pages: int) -> dict[Location, bool]:
     locations = {}
-    expected = 1
-    # Sort numerically after checking canonical names; do not assume PDFs have <10,000 pages.
-    ranges = []
-    for part in parts.glob("pages_*"):
-        state = _json(part / "state.json")
-        start, end = state["page_start"], state["page_end"]
-        if (
-            state["status"] != "complete"
-            or state["source_sha256"] != doc
-            or type(start) is not int
-            or type(end) is not int
-            or not 1 <= start <= end <= pages
-            or part.name != f"pages_{start:04d}_{end:04d}"
-        ):
-            raise ValueError("Part state does not match the source PDF")
-        ranges.append((start, end, part))
-    for start, end, part in sorted(ranges):
-        artifacts = list((part / "output").glob("*_content_list.json"))
-        if start != expected or len(artifacts) != 1:
-            raise ValueError("Expected complete, non-overlapping parts with exactly one content list each")
-        elements = _json(artifacts[0])
-        if not isinstance(elements, list):
-            raise ValueError("Expected a MinerU content list")
+    for part_name, start, end, elements in iter_verified_parts(parts, doc, pages):
         for i, element in enumerate(elements):
             offset = element["page_idx"]
             if type(offset) is not int or not 0 <= offset <= end - start:
                 raise ValueError("MinerU element falls outside its part")
             if element["type"] == "table":
                 body = element.get("table_body")
-                locations[_location(start + offset, part.name, i, element["bbox"], pages)] = bool(
+                locations[_location(start + offset, part_name, i, element["bbox"], pages)] = bool(
                     isinstance(body, str) and body.strip()
                 )
-        expected = end + 1
-    if expected != pages + 1:
-        raise ValueError("Parts do not cover every PDF page")
     return locations
 
 

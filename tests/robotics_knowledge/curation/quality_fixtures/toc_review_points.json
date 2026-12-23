@@ -1,0 +1,16 @@
+[
+  {"document_id":"35cbc72401262713ae780b395917593b8248c12ddcbd531e19aab985ae1dc106","pdf_page":5,"element_index":20,"expected":"exclude_toc","finding":"The document-level Chinese contents heading begins the linked outline range."},
+  {"document_id":"35cbc72401262713ae780b395917593b8248c12ddcbd531e19aab985ae1dc106","pdf_page":5,"element_index":21,"expected":"exclude_toc","finding":"The block below the heading is a page of linked contents entries."},
+  {"document_id":"35cbc72401262713ae780b395917593b8248c12ddcbd531e19aab985ae1dc106","pdf_page":6,"element_index":26,"expected":"exclude_toc","finding":"Contents entries continue under the running header without a new body heading."},
+  {"document_id":"35cbc72401262713ae780b395917593b8248c12ddcbd531e19aab985ae1dc106","pdf_page":7,"element_index":31,"expected":"retain","finding":"The next top-level PDF bookmark points to the manual overview, not the contents."},
+  {"document_id":"35cbc72401262713ae780b395917593b8248c12ddcbd531e19aab985ae1dc106","pdf_page":20,"element_index":259,"expected":"retain","finding":"The identical Chinese label heads a local body section."},
+  {"document_id":"35cbc72401262713ae780b395917593b8248c12ddcbd531e19aab985ae1dc106","pdf_page":20,"element_index":260,"expected":"retain","finding":"The table under the local label is a genuine data grid; retaining it does not itself approve its projection."},
+  {"document_id":"bdbc5525e71afcfa953acb9b452fdb78173101ce2742eb24f6ad0ec700b1755d","pdf_page":17,"element_index":83,"expected":"exclude_toc","finding":"Two visibly linked entries close the long contents; the rest of the page is blank."},
+  {"document_id":"bdbc5525e71afcfa953acb9b452fdb78173101ce2742eb24f6ad0ec700b1755d","pdf_page":19,"element_index":89,"expected":"retain","finding":"Introductory fields are body content before the overview title in parsed order; their table classification is a separate review."},
+  {"document_id":"94ca2d6e7fbe17f89801a58cc92b050ebcde2d66b1497bb52cf62923e65e9294","pdf_page":5,"element_index":19,"expected":"exclude_toc","finding":"English document-level table of contents heading."},
+  {"document_id":"94ca2d6e7fbe17f89801a58cc92b050ebcde2d66b1497bb52cf62923e65e9294","pdf_page":5,"element_index":20,"expected":"exclude_toc","finding":"The English page-numbered navigation entries are outside the body."},
+  {"document_id":"eed4df59dd0d1d5afc22d56cf512d674c801a298144f2411a9fdb83cceb7e85d","pdf_page":5,"element_index":17,"expected":"exclude_toc","finding":"Turkish document-level contents heading and linked section entries are verified independently of language detection."},
+  {"document_id":"eed4df59dd0d1d5afc22d56cf512d674c801a298144f2411a9fdb83cceb7e85d","pdf_page":5,"element_index":18,"expected":"exclude_toc","finding":"Turkish navigation list; the current Chinese/English heading rule did not exclude it."},
+  {"document_id":"27fff2db001f90c41596d999a6c25645a2f40670f44fedc75308219be75f9a21","pdf_page":3,"element_index":14,"expected":"pending_review","finding":"Visually verified contents, but without a PDF outline the proposed rule must abstain."},
+  {"document_id":"27fff2db001f90c41596d999a6c25645a2f40670f44fedc75308219be75f9a21","pdf_page":4,"element_index":18,"expected":"pending_review","finding":"Visually verified continuation page lacks the heading as well as an outline boundary."}
+]

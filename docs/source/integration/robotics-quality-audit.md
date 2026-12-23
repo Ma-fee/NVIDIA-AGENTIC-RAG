@@ -41,6 +41,20 @@ The shadow command records predictions, scores, and the model file hash. It samp
 
 ## Table structure and source layout checks
 
+### Compare table-of-contents exclusions
+
+The current curator still uses its existing text-heading state for table-of-contents removal. The following audit is a read-only comparison; it does not rewrite curated artifacts. It uses top-level PDF bookmarks to bound the contents section, checks page-numbered entry blocks against internal PDF link rectangles, and stops the window at the next top-level bookmark. A repeated header alone is insufficient. Uncertain pages remain pending for review.
+
+```bash
+.venv/bin/python -m pipelines.robotics.curation.shadow_toc_audit \\
+  robotics_library tests/robotics_knowledge/curation/quality_fixtures/toc_review_points.json \\
+  > /tmp/robotics-toc-shadow.json
+```
+
+The comparison checks the PDF digest and page count, complete MinerU v1 segment coverage, and reviewed element positions. In the current 54-document corpus, 52 PDFs have a usable top-level bookmark window and 14 manually checked points match. The rule recovers two nonempty table regions suppressed by the current filter. It also marks some continuation content for review when the source page cannot independently establish the boundary. This is an exclusion shadow, not a replacement curation run or proof that all retained text is correct. Keep it separate from formal output until a broader sample covers outline gaps, languages, link layouts and pages where headings and links are split across MinerU elements.
+
+The shared local-part reader verifies source hashes, complete non-overlapping page ranges, and each element's page before downstream offline tools consume the v1 content lists. It does not alter those lists.
+
 The shadow HTML adapter uses Beautiful Soup and pandas/lxml. It gives pandas cell tokens rather than original text, so expanding spans does not coerce identifiers such as `001` or numeric spelling such as `2.00`. Actual cell text is recovered from the source HTML after whitespace normalization. The adapter does not infer that the first row is a header.
 
 ```bash
