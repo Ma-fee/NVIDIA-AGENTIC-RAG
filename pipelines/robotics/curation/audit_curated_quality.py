@@ -87,6 +87,9 @@ def audit_document(directory: Path) -> dict[str, Any]:
     rows: dict[str, list[Any]] = {}
     for filename, (model, jsonl, count_key, id_key) in FILES.items():
         path = directory / filename
+        if model is Group and count_key not in report.counts and not path.exists():
+            rows[filename] = []
+            continue
         parsed = []
         try:
             with path.open(encoding="utf-8") as source:

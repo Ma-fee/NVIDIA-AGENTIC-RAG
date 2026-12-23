@@ -98,7 +98,10 @@ def test_main_skips_curated_and_continues_after_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(batch, "CURATED", curated)
     monkeypatch.setattr(batch.Settings, "from_env", lambda: SimpleNamespace(database_url="test"))
     monkeypatch.setattr(batch, "PostgresCatalog", lambda dsn: SimpleNamespace(documents=lambda **kwargs: documents))
-    monkeypatch.setattr(sys, "argv", ["curate_completed_documents.py"])
+    tokenizer = tmp_path / "tokenizer.json"
+    monkeypatch.setattr(
+        sys, "argv", ["curate_completed_documents.py", "--tokenizer", str(tokenizer), "--max-input-tokens", "137"]
+    )
     calls = []
 
     def run(command, **kwargs):
@@ -109,5 +112,7 @@ def test_main_skips_curated_and_continues_after_failure(tmp_path, monkeypatch):
     assert batch.main() == 1
     assert all(command[1:3] == ["-m", "pipelines.robotics.curation.curate_mineru_document"] for command, _ in calls)
     assert [Path(command[4]).name for command, _ in calls] == ["a.pdf", "c.pdf"]
-    assert all("--sync" in command for command, _ in calls)
+    assert all(
+        command[-5:] == ["--tokenizer", str(tokenizer), "--max-input-tokens", "137", "--sync"] for command, _ in calls
+    )
     assert all(kwargs["env"]["ROBOTICS_DATA_ROOT"] == str(tmp_path) for _, kwargs in calls)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Prototype: curate one complete MinerU document without modifying its output.
+"""Prepare one complete MinerU document for retrieval without modifying its source.
 
 Uses Curator's actual lightweight modifiers directly from a checkout. Its package
 initializer imports the full Xenna/Ray runtime, so this prototype loads these
@@ -14,7 +14,6 @@ import collections
 import hashlib
 import importlib.util
 import json
-import math
 import os
 import re
 import subprocess
@@ -23,10 +22,11 @@ import types
 from pathlib import Path
 
 from PIL import Image
-from PIL import ImageChops
-from PIL import ImageStat
 from pypdf import PdfReader
+from tokenizers import Tokenizer
 
+from pipelines.robotics.curation.embedding_chunks import TextBudget
+from pipelines.robotics.curation.embedding_chunks import build_chunks
 from pipelines.robotics.curation.image_identity import pixel_digest
 from pipelines.robotics.parsing.mineru_local_parts import iter_verified_parts
 
@@ -95,9 +95,7 @@ def sha(data):
 def image_fingerprint(path):
     with Image.open(path) as image:
         rgb = image.convert("RGB")
-        pixel_hash = pixel_digest(rgb)
-        thumb = rgb.resize((32, 32), Image.Resampling.LANCZOS)
-        return rgb.size, pixel_hash, thumb
+        return rgb.size, pixel_digest(rgb)
 
 
 def normalize_navigation(sections):
@@ -116,23 +114,35 @@ def main():
     ap.add_argument("parts_dir", type=Path)
     ap.add_argument("pdf", type=Path)
     ap.add_argument("--output", type=Path, required=True)
+    ap.add_argument("--tokenizer", type=Path, required=True, help="Local tokenizer.json for the embedding model")
+    ap.add_argument(
+        "--max-input-tokens", type=int, required=True, help="Effective text token budget per embedding input"
+    )
     ap.add_argument("--language", default="auto", help="Language code override, or auto (Han/Latin heuristic)")
     ap.add_argument(
         "--sync",
         action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Sync curated output to S3/PostgreSQL (default: auto when output is under curator_trials)",
+        default=False,
+        help="Explicitly sync curated output to S3/PostgreSQL after curation",
     )
     args = ap.parse_args()
+    if args.max_input_tokens < 1:
+        ap.error("--max-input-tokens must be positive")
+    if args.sync and not args.output.resolve().is_relative_to((ROOT / "curator_trials").resolve()):
+        ap.error("--sync requires --output under ROBOTICS_DATA_ROOT/curator_trials")
+    tokenizer_bytes = args.tokenizer.read_bytes()
+    budget = TextBudget(Tokenizer.from_buffer(tokenizer_bytes), args.max_input_tokens)
     args.output.mkdir(parents=True, exist_ok=True)
     line_remover, newline, unicode_fix = load_curator_modifiers()
     pdf_pages = len(PdfReader(args.pdf).pages)
     pdf_hash = sha(args.pdf.read_bytes())
     parts = [
-        (args.parts_dir / part_name, {"page_start": start}, elements)
-        for part_name, start, elements in iter_verified_parts(args.parts_dir, pdf_hash, pdf_pages)
+        (args.parts_dir / part_name, start, elements)
+        for part_name, start, _, elements in iter_verified_parts(args.parts_dir, pdf_hash, pdf_pages)
     ]
-    all_text = "\n".join(x.get("text", "") for _, _, data in parts for x in data if x.get("type") == "text")
+    all_text = "\n".join(
+        text for _, _, data in parts for x in data if x.get("type") == "text" and isinstance(text := x.get("text"), str)
+    )
     han = len(re.findall(r"[\u4e00-\u9fff]", all_text))
     latin = len(re.findall(r"[A-Za-z]", all_text))
     # Document-level heuristic, not a trained language classifier.
@@ -153,14 +163,13 @@ def main():
         "subheadings": [],
     }
     subheading = ""
-    in_toc = False
     warnings = {"危险", "警告", "小心", "注意", "DANGER", "WARNING", "CAUTION", "NOTICE"}
-    # Numbered ABB section titles; duplicate page header occurrences share ID.
+    # Numbered section titles provide optional navigation context, not an exclusion rule.
     numbered = re.compile(r"^(\d+(?:\.\d+){0,5})\s+([^\n]{1,100})$")
-    for directory, state, data in parts:
+    for directory, start, data in parts:
         for idx, item in enumerate(data):
             typ = item.get("type", "")
-            page = state["page_start"] + item["page_idx"]
+            page = start + item["page_idx"]
             location = {"pdf_page": page, "bbox": item.get("bbox"), "part": directory.name, "element_index": idx}
             if typ in ("header", "footer", "page_number"):
                 noise[typ] += 1
@@ -172,15 +181,12 @@ def main():
                 if typ == "table"
                 else item.get("content", "")
             )
+            raw = raw if isinstance(raw, str) else ""
             text = newline.modify_document(line_remover.modify_document(unicode_fix.modify_document(raw))).strip()
-            if raw and not text:
+            if raw and not text and typ != "table":
                 noise["pagination_line"] += 1
                 continue
-            if typ == "text" and item.get("text_level"):
-                if text in ("目录", "Contents", "Table of contents"):
-                    in_toc = True
-                elif in_toc and text not in ("目录", "Contents", "Table of contents"):
-                    in_toc = False
+            if typ == "text" and text and item.get("text_level"):
                 m = numbered.match(text)
                 if m:
                     number, title = m.groups()
@@ -220,9 +226,6 @@ def main():
                                 **location,
                             }
                         )
-            if in_toc:
-                noise["table_of_contents_element"] += 1
-                continue
             if typ not in ("text", "aside_text", "table", "image"):
                 noise["other:" + typ] += 1
                 continue
@@ -232,7 +235,7 @@ def main():
                 if image_path.is_file():
                     cleaned_markdown.append(f"![PDF page {page}]({image_path.resolve().as_uri()})")
                 continue
-            if not text:
+            if not text and typ != "table":
                 continue
             if typ == "table":
                 # Resolve embedded image references relative to the source part.
@@ -241,7 +244,8 @@ def main():
                     lambda m: m.group(1) + (directory / "output" / m.group(2)).resolve().as_uri(),
                     text,
                 )
-                cleaned_markdown.append(text_for_md)
+                if text_for_md:
+                    cleaned_markdown.append(text_for_md)
             elif item.get("text_level"):
                 cleaned_markdown.append("## " + text)
             else:
@@ -257,7 +261,10 @@ def main():
                 }
             )
 
-    # Group exact identical text/table blocks, while retaining all contexts.
+    # Include empty tables as boundaries so prose is not joined across a missing region.
+    chunks, omitted = build_chunks(blocks, budget)
+    blocks = [b for b in blocks if b["text"]]
+    # Group identical text/table blocks, while retaining all contexts.
     seen = {}
     unique = []
     for b in blocks:
@@ -273,49 +280,6 @@ def main():
             unique.append(obj)
         seen[key]["occurrences"].append({k: v for k, v in b.items() if k not in ("type", "text")})
 
-    # Ordered chunks retain document occurrence, so navigation is not collapsed.
-    chunks = []
-    current = None
-
-    def flush():
-        nonlocal current
-        if current:
-            current["chunk_id"] = f"chunk:{len(chunks) + 1:05d}"
-            chunks.append(current)
-            current = None
-
-    for b in blocks:
-        # Heading is useful context but not a standalone vector.
-        if b["type"] == "heading":
-            flush()
-            continue
-        if b["type"] == "table":
-            flush()
-            # Keep full HTML. Oversized tables are explicitly flagged for later row-aware splitting.
-            current = {
-                "section_id": b["section_id"],
-                "subheading": b["subheading"],
-                "kind": "table",
-                "text": b["text"],
-                "sources": [b["source"]],
-                "is_warning": b["is_warning"],
-            }
-            flush()
-            continue
-        if not current or current["section_id"] != b["section_id"] or current["subheading"] != b["subheading"]:
-            flush()
-            current = {
-                "section_id": b["section_id"],
-                "subheading": b["subheading"],
-                "kind": "text",
-                "text": "",
-                "sources": [],
-                "is_warning": False,
-            }
-        current["text"] += ("\n" if current["text"] else "") + b["text"]
-        current["sources"].append(b["source"])
-        current["is_warning"] = current["is_warning"] or b["is_warning"]
-    flush()
     # Exact chunks as reusable content, each occurrence retains its own section/sources.
     grouped_chunks = {}
     for c in chunks:
@@ -333,9 +297,9 @@ def main():
     for im in images:
         path = Path(im["source"])
         try:
-            size, pix, thumb = image_fingerprint(path)
-        except Exception as exc:
-            im["error"] = str(exc)
+            size, pix = image_fingerprint(path)
+        except (OSError, Image.DecompressionBombError):
+            noise["unreadable_image"] += 1
             continue
         if pix not in assets:
             assets[pix] = {
@@ -343,44 +307,8 @@ def main():
                 "size": list(size),
                 "source": im["source"],
                 "occurrences": [],
-                "_thumb": thumb,
             }
         assets[pix]["occurrences"].append(im)
-    # Find visually near-identical small images, not generic diagrams. Candidates
-    # are reported separately; exact pixels are the only automatic asset merge.
-    small = [x for x in assets.values() if max(x["size"]) <= 160]
-    candidates = []
-    for i, a in enumerate(small):
-        for b in small[i + 1 :]:
-            if abs(a["size"][0] / a["size"][1] - b["size"][0] / b["size"][1]) > 0.08:
-                continue
-            rms = math.sqrt(sum(v * v for v in ImageStat.Stat(ImageChops.difference(a["_thumb"], b["_thumb"])).rms) / 3)
-            if rms <= 8:
-                candidates.append({"a": a["asset_id"], "b": b["asset_id"], "rms": round(rms, 3)})
-    # Group near-identical icons for this prototype and keep every occurrence;
-    # the contact sheet allows inspection of the actual matches.
-    parent = {a["asset_id"]: a["asset_id"] for a in assets.values()}
-
-    def find(x):
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    for pair in candidates:
-        a, b = find(pair["a"]), find(pair["b"])
-        if a != b:
-            parent[b] = a
-    groups = {}
-    for asset in assets.values():
-        del asset["_thumb"]
-        group_id = find(asset["asset_id"])
-        group = groups.setdefault(
-            group_id,
-            {"group_id": group_id, "representative": asset["source"], "member_asset_ids": [], "occurrences": []},
-        )
-        group["member_asset_ids"].append(asset["asset_id"])
-        group["occurrences"].extend(asset["occurrences"])
     # Pages on sections include all content, not only repeated section headings.
     for b in blocks:
         pp = b["source"]["pdf_page"]
@@ -401,46 +329,29 @@ def main():
         "curator_components": ["LineRemover", "NewlineNormalizer", "UnicodeReformatter"],
         "unicode_settings": {"encoding_repair": True, "normalization": "NFKC", "unescape_html": False},
         "curator_execution": "unmodified modifier classes loaded directly; no full Ray/Curator pipeline",
+        "embedding_text_budget": {"max_input_tokens": budget.limit, "tokenizer_sha256": sha(tokenizer_bytes)},
         "counts": {
             "source_elements": sum(len(d) for _, _, d in parts),
             "retained_blocks": len(blocks),
             "unique_exact_blocks": len(unique),
             "chunks_occurrences": len(chunks),
             "unique_exact_chunks": len(grouped_chunks),
-            "max_chunk_chars": max((len(c["text"]) for c in chunks), default=0),
+            "max_chunk_tokens": max((budget.count(c["text"]) for c in grouped_chunks.values()), default=0),
             "section_nodes": len(sections),
             "image_occurrences": len(images),
             "exact_pixel_unique_assets": len(assets),
-            "near_icon_candidate_pairs": len(candidates),
-            "visual_asset_groups": len(groups),
         },
         "removed_from_derived_index": dict(noise),
-        "limits": [
-            "chunks follow section/subheading/table boundaries with no character or token cap",
-            "no tokenizer or embedding performed",
-            "numbered-heading hierarchy is document-specific and needs evaluation on other layouts",
-            "near small-icon groups use a prototype visual threshold and require validation across other documents",
-            "no actual vector index or multimodal embeddings created",
-        ],
+        "omitted_text_regions": omitted,
     }
     dump(args.output / "report.json", result)
     dump(args.output / "navigation.json", list(sections.values()))
     jsonl(args.output / "blocks.jsonl", unique)
     jsonl(args.output / "chunks.jsonl", grouped_chunks.values())
     jsonl(args.output / "image_assets.jsonl", assets.values())
-    jsonl(args.output / "image_groups.jsonl", groups.values())
     (args.output / "cleaned.md").write_text("\n\n".join(cleaned_markdown) + "\n", encoding="utf-8")
-    dump(args.output / "near_icon_candidates.json", candidates)
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    try:
-        args.output.resolve().relative_to((ROOT / "curator_trials").resolve())
-        under_curator_trials = True
-    except ValueError:
-        under_curator_trials = False
-    do_sync = under_curator_trials if args.sync is None else args.sync
-    if do_sync and not under_curator_trials:
-        raise SystemExit("--sync requires --output under ROBOTICS_DATA_ROOT/curator_trials")
-    if do_sync:
+    if args.sync:
         sync_script = REPO / "pipelines" / "robotics" / "storage" / "sync_library.py"
         completed = subprocess.run(
             [sys.executable, str(sync_script), "--source-root", str(ROOT), "--document-id", pdf_hash],

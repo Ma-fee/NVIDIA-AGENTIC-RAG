@@ -1,7 +1,0 @@
-[
-  {"id":"zh_safety","expected":"zh","text":"维修机器人之前，请断开主电源并确认设备完全停止。遵守本手册中的所有安全说明，佩戴适当的防护用品。"},
-  {"id":"en_safety","expected":"en","text":"Before servicing the robot, disconnect the main power and verify that all movement has stopped. Follow the safety instructions in the manual."},
-  {"id":"tr_safety","expected":"tr","text":"Robotun bakımını yapmadan önce ana güç kaynağını kapatın ve tüm hareketin durduğunu doğrulayın. Kılavuzdaki güvenlik talimatlarına uyun."},
-  {"id":"de_safety","expected":"de","text":"Trennen Sie vor der Wartung des Roboters die Hauptstromversorgung und stellen Sie sicher, dass alle Bewegungen beendet sind. Beachten Sie die Sicherheitshinweise."},
-  {"id":"ja_safety","expected":"ja","text":"ロボットの保守作業を行う前に、主電源を切り、すべての動作が停止したことを確認してください。安全上の指示に従ってください。"}
-]

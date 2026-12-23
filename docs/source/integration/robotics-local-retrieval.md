@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # Experimental local robotics retrieval service
 
-For offline checks and the staging table contract, see [robotics corpus quality checks](robotics-quality-audit.md).
+For offline candidate preparation and checks, see [robotics corpus preparation](robotics-quality-audit.md).
 
 `services/retrieval/` is a thin deployment entrypoint for a standalone, local-only retrieval service over curated MinerU output. The layered implementation lives under `services/robotics_knowledge/` (`domain`, `application`, `infrastructure`, `interfaces`). The service reads formal curated data from PostgreSQL's `robotics` schema (`documents`, `sections`, `chunks`, `image_assets`) and reads image objects from the S3-compatible store configured in `deploy/.env`. The retrieval service does not read local `curator_trials/` or `parsed/` directories.
 
@@ -13,7 +13,7 @@ The service is exposed to the Deep Researcher Agent workflow through the NAT sou
 
 The service uses SiliconFlow's `Qwen/Qwen3-VL-Embedding-8B` for text, tables, images, and text queries. It does **not** call NVIDIA-hosted or NVIDIA model APIs. LlamaIndex's Chroma vector-store query performs dense similarity retrieval; Chroma persists separate text and image collections. Text/table retrieval is hybrid: dense results are combined with a local SQLite lexical BM25-style index (CJK unigrams/bigrams plus Latin code tokens) using reciprocal rank fusion. The lexical index also stores parsed table rows for row-level matching and section/subheading context for section-title queries. There is no reranker and no caption/OCR generation.
 
-A local SQLite catalog keeps ingestion jobs, index state, lexical postings, fingerprints and an image vector-reuse cache. Image bytes are fetched from object storage and returned through local endpoints; the service returns all recorded occurrences. It indexes exact-pixel assets, not unreviewed near-duplicate icon groups. Exact duplicates within each source document are represented once. Across documents, `sync_library` hashes image content and stores identical images under one canonical object key (`library/images/<sha256><ext>`), records `content_sha256` and the original `source_name` in `image_assets`, and the retrieval index reuses cached image vectors when the same content fingerprint is ingested again. Raw parsed MinerU files are still retained separately. Scores from dense, lexical and separate modality collections are not calibrated probabilities.
+A local SQLite catalog keeps ingestion jobs, index state, lexical postings, fingerprints and an image vector-reuse cache. Image bytes are fetched from object storage and returned through local endpoints; the service returns all recorded occurrences. It indexes exact-pixel assets. Exact duplicates within each source document are represented once. Across documents, `sync_library` hashes image content and stores identical images under one canonical object key (`library/images/<sha256><ext>`), records `content_sha256` and the original `source_name` in `image_assets`, and the retrieval index reuses cached image vectors when the same content fingerprint is ingested again. Raw parsed MinerU files are still retained separately. Scores from dense, lexical and separate modality collections are not calibrated probabilities.
 
 ## Security and cost
 
@@ -47,7 +47,7 @@ Optional settings:
 | `ROBOTICS_S3_ENDPOINT` / `ROBOTICS_S3_BUCKET` | `deploy/.env` | S3-compatible endpoint and bucket |
 | `ROBOTICS_PUBLIC_BASE_URL` | empty | Optional `http://`/`https://` prefix for returned image URLs; use a trusted loopback or authenticated reverse-proxy URL, never direct public exposure |
 
-A collection is bound to its configured embedding model. Use a new `ROBOTICS_INDEX_DIR` when changing models; do not mix embeddings from different models. Model input limits still apply: structural chunks are not forcibly split, and oversized inputs can fail. There is no automatic quality assessment or model reranking.
+A collection is bound to its configured embedding model. Use a new `ROBOTICS_INDEX_DIR` when changing models; do not mix embeddings from different models. Set the matching tokenizer and effective text token budget during offline curation; queries and image inputs still need to fit the provider limits. There is no model reranking.
 
 ## Agent tool integration
 
@@ -78,7 +78,7 @@ Use `--dry-run --source '<category>/<document>/<document>.pdf'` with `mineru_bat
 
 ## Batch curation
 
-Run `.venv/bin/python pipelines/robotics/curation/curate_completed_documents.py --dry-run` to preview PDFs with complete, source-matching segments that are not yet marked curated in PostgreSQL. Omit `--dry-run` to clean them sequentially and sync the results to PostgreSQL and S3. Failed documents are reported without stopping the batch; rerun after fixing the failures. Run only one batch at a time. This does not build the retrieval index.
+Run `.venv/bin/python -m pipelines.robotics.curation.curate_completed_documents --dry-run` to preview PDFs with complete, source-matching segments that are not yet marked curated in PostgreSQL. For a real run, replace `--dry-run` with `--tokenizer <local-tokenizer.json> --max-input-tokens <effective-text-tokens>` to clean them sequentially and sync to PostgreSQL and S3. Failed documents are reported without stopping the batch; rerun after fixing the failures. Run only one batch at a time. This does not build the retrieval index.
 
 Curation sorts and deduplicates section page lists. If an intermediate numbered heading was not extracted, its children attach to the nearest existing numbered ancestor, or become root sections if none exists. Do not infer a language solely from the script heuristic: for a verified source-language mismatch, use the single-document curator's `--language` override and record the observed language and document ID in the source index. The optional `requested_document_id` and `requested_language` index fields preserve the original acquisition request separately.
 
@@ -94,7 +94,7 @@ Start one asynchronous ingestion using `POST /ingestions` with `{"document_id":"
 {"query":"更换轴4电机","top_k":5,"modality":"both","document_id":"<id>","section_id":"sec:4.3.13","include_descendants":true}
 ```
 
-`document_id` and `section_id` are optional, but `section_id` requires a document. Modality can be `text`, `image`, or `both`; text results include tables. Results contain document IDs, type, combined RRF score, and optional `dense_score` / `lexical_score`, text where available, all matching occurrence metadata and, for images, a `GET /images/{item_id}` path (relative by default, or prefixed by `ROBOTICS_PUBLIC_BASE_URL`). Text/table results include an `images` list for image references found in Markdown/HTML table content and rewrite those inline references to image endpoints; image results include `linked_chunks` drawn from direct references or matching section/page context. Table results include `table` metadata with row count, headers and matched rows from lexical row indexing. This bidirectional linking is derived from stored chunk text and image metadata; it does not generate captions or OCR text. Section filtering occurs before vector search and includes child sections by default. The curation prototype's section and occurrence accuracy must be independently validated for each document layout.
+`document_id` and `section_id` are optional, but `section_id` requires a document. Modality can be `text`, `image`, or `both`; text results include tables. Results contain document IDs, type, combined RRF score, and optional `dense_score` / `lexical_score`, text where available, all matching occurrence metadata and, for images, a `GET /images/{item_id}` path (relative by default, or prefixed by `ROBOTICS_PUBLIC_BASE_URL`). Text/table results include an `images` list for image references found in Markdown/HTML table content and rewrite those inline references to image endpoints; image results include `linked_chunks` drawn from direct references or matching section/page context. Table results include `table` metadata with row count, headers and matched rows from lexical row indexing. This bidirectional linking is derived from stored chunk text and image metadata; it does not generate captions or OCR text. Section filtering occurs before vector search and includes child sections by default. Check representative pages and citations before ingestion; results are not a complete PDF reconstruction.
 
 ## Evaluation
 

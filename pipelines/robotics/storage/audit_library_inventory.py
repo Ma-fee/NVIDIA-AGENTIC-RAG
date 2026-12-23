@@ -65,20 +65,14 @@ def compare_inventory(
             )
         for table, key in COUNT_KEYS.items():
             actual = counts.get(table, {}).get(doc_id, 0)
-            expected = report.get("counts", {}).get(key)
+            expected = report.get("counts", {}).get(key, 0 if table == "image_groups" else None)
             if expected != actual:
                 add("row_count_mismatch", doc_id, {"table": table, "database": actual, "report": expected})
         prefix = f"documents/{doc_id}/curated/"
-        for name in (
-            "report.json",
-            "navigation.json",
-            "blocks.jsonl",
-            "chunks.jsonl",
-            "image_assets.jsonl",
-            "image_groups.jsonl",
-            "cleaned.md",
-            "near_icon_candidates.json",
-        ):
+        names = ["report.json", "navigation.json", "blocks.jsonl", "chunks.jsonl", "image_assets.jsonl", "cleaned.md"]
+        if "visual_asset_groups" in report.get("counts", {}):
+            names.append("image_groups.jsonl")
+        for name in names:
             if prefix + name not in object_keys:
                 add("missing_curated_object", doc_id, name)
     for key in sorted(image_keys - object_keys):

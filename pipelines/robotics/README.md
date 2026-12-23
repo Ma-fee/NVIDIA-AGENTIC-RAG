@@ -15,7 +15,7 @@ pipelines/robotics/
   parsing/       MinerU VLM parser and heartbeat watchdog
   curation/      Curator-based cleaning, deduplication and chunking
   storage/       S3/PostgreSQL sync, inventory audits and local cleanup
-  retrieval/     Offline evaluations for table parsing, PDF layout and retrieval
+  retrieval/     Retrieval regression evaluation
 ```
 
 The data root is selected with `ROBOTICS_DATA_ROOT` and defaults to
@@ -25,7 +25,7 @@ Configure runtime secrets and storage endpoints in the ignored `deploy/.env`.
 For offline curation, set `ROBOTICS_CURATOR_SOURCE` to the `nemo_curator/` source
 directory if the `Curator` checkout is not next to this repository. See
 [corpus quality checks](../../docs/source/integration/robotics-quality-audit.md)
-for audit and staging workflows.
+for tokenizer selection, candidate validation and inventory checks.
 
 Run from the repository root:
 
@@ -42,13 +42,15 @@ setsid .venv/bin/python -u pipelines/robotics/parsing/mineru_watchdog.py \
 .venv/bin/python pipelines/robotics/storage/sync_library.py \
   --source-root robotics_library --document-id <pdf-sha256>
 
-# Curate one complete parsed document; auto-syncs when output is under curator_trials/
+# Prepare one candidate without writing to PostgreSQL, S3 or the vector index
 .venv/bin/python -m pipelines.robotics.curation.curate_mineru_document \
-  <parts-dir> <pdf> --output robotics_library/curator_trials/<name>
+  <parts-dir> <pdf> --no-sync --output <scratch-candidate-dir> \
+  --tokenizer <local-tokenizer.json> --max-input-tokens <effective-text-tokens>
 
-# Preview and then curate all completed, not-yet-curated PDFs and sync them
-.venv/bin/python pipelines/robotics/curation/curate_completed_documents.py --dry-run
-.venv/bin/python pipelines/robotics/curation/curate_completed_documents.py
+# Preview and then curate completed, not-yet-curated PDFs and sync them
+.venv/bin/python -m pipelines.robotics.curation.curate_completed_documents --dry-run
+.venv/bin/python -m pipelines.robotics.curation.curate_completed_documents \
+  --tokenizer <local-tokenizer.json> --max-input-tokens <effective-text-tokens>
 
 # Clean regenerable local artifacts after verified complete segments (dry run by default)
 .venv/bin/python pipelines/robotics/storage/cleanup_redundant.py \

@@ -67,6 +67,16 @@ def test_valid_document_and_duplicate_document_ids(tmp_path):
     assert result["duplicate_document_ids"] == ["a" * 64]
 
 
+def test_exact_images_do_not_require_groups(tmp_path):
+    doc = make_document(tmp_path)
+    path = doc / "report.json"
+    report = json.loads(path.read_bytes())
+    report["counts"].pop("visual_asset_groups")
+    path.write_text(json.dumps(report))
+    (doc / "image_groups.jsonl").unlink()
+    assert audit_document(doc)["issues"] == []
+
+
 def test_cycle_missing_sources_and_out_of_range_pages(tmp_path):
     doc = make_document(tmp_path)
     (doc / "navigation.json").write_text(

@@ -84,7 +84,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--limit", type=int, default=0, help="process at most N eligible PDFs")
     parser.add_argument("--dry-run", action="store_true", help="list eligible documents without curation/sync")
+    parser.add_argument("--tokenizer", type=Path, help="Local tokenizer.json for the embedding model")
+    parser.add_argument("--max-input-tokens", type=int, help="Effective text token budget per embedding input")
     args = parser.parse_args()
+    if not args.dry_run and (args.tokenizer is None or not args.max_input_tokens or args.max_input_tokens < 1):
+        parser.error("curation requires --tokenizer and a positive --max-input-tokens")
 
     if not SOURCE.is_dir():
         parser.error(f"PDF source directory does not exist: {SOURCE}")
@@ -139,6 +143,10 @@ def main() -> int:
             str(pdf),
             "--output",
             str(output),
+            "--tokenizer",
+            str(args.tokenizer.resolve()),
+            "--max-input-tokens",
+            str(args.max_input_tokens),
             "--sync",
         ]
         result = subprocess.run(command, cwd=REPO, env={**os.environ, "ROBOTICS_DATA_ROOT": str(ROOT)}, check=False)

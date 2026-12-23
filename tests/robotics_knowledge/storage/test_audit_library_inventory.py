@@ -31,7 +31,6 @@ def inventory():
             "image_assets.jsonl",
             "image_groups.jsonl",
             "cleaned.md",
-            "near_icon_candidates.json",
         )
     )
     return [document], counts, [report], objects, {"library/images/one.jpg"}
@@ -39,6 +38,14 @@ def inventory():
 
 def test_consistent_inventory():
     assert compare_inventory(*inventory())["issues"] == []
+
+
+def test_inventory_without_optional_image_groups():
+    documents, counts, reports, objects, images = inventory()
+    counts.pop("image_groups")
+    reports[0]["counts"].pop("visual_asset_groups")
+    objects.remove("documents/abc/curated/image_groups.jsonl")
+    assert compare_inventory(documents, counts, reports, objects, images)["issues"] == []
 
 
 def test_missing_and_orphaned_items_are_reviewed_without_mutation():
