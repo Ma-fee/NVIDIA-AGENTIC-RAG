@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+[build-system]
+build-backend = "setuptools.build_meta"
+requires = ["setuptools >= 64", "setuptools-scm>=8"]
+
+[tool.setuptools]
+packages = ["robotics_knowledge_search"]
+package-dir = {"robotics_knowledge_search" = "src"}
+
+[project]
+name = "robotics-knowledge-search"
+version = "0.1.0"
+description = "NAT source tool for the local robotics document retrieval service"
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+license = {text = "Apache-2.0"}
+dependencies = [
+    "httpx>=0.24.0",
+    "pydantic>=2.0.0",
+]
+
+[project.entry-points."nat.plugins"]
+robotics_knowledge_search = "robotics_knowledge_search.register"

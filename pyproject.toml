@@ -286,6 +286,7 @@ you-com = { workspace = true }
 duckduckgo-news-search = { workspace = true }
 polymarket-prediction-market = { workspace = true }
 knowledge-layer = { workspace = true }
+robotics-knowledge-search = { workspace = true }
 nemo-relay = { git = "https://github.com/NVIDIA/NeMo-Relay.git", rev = "ffb24817442bac99212da0971b13bdad5bc4d84d" }  # pragma: allowlist secret
 deep-researcher-api = { workspace = true }
 deep-researcher-research-cli = { workspace = true }

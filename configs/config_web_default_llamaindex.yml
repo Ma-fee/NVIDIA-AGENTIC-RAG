@@ -143,6 +143,11 @@ functions:
         description: "Search uploaded documents and files."
         tools:
           - knowledge_search
+      - id: robotics_library
+        name: "Robotics Library"
+        description: "Search local robot manuals for maintenance, installation, operation, safety, error codes, part numbers, tables, and images."
+        tools:
+          - robotics_knowledge_search
       # Uncomment when paper_search_tool is enabled (requires SERPER_API_KEY)
       # - id: paper_search
       #   name: "Academic Papers"
@@ -170,6 +175,16 @@ functions:
     summary_db: ${DEEP_RESEARCHER_SUMMARY_DB:-sqlite+aiosqlite:///./summaries.db}
     top_k: 5
     chroma_dir: ${DEEP_RESEARCHER_CHROMA_DIR:-/tmp/chroma_data}
+
+  # Local robotics library source tool (see services/robotics_knowledge
+  # and docs/source/integration/robotics-local-retrieval.md)
+  robotics_knowledge_search:
+    _type: robotics_knowledge_search
+    retrieval_url: ${ROBOTICS_RETRIEVAL_URL:-http://127.0.0.1:8765}
+    top_k: 5
+    modality: text
+    timeout_seconds: 30
+    max_content_chars: 4000
 
   # Paper Search (optional - requires SERPER_API_KEY)
   # Uncomment the block below and set SERPER_API_KEY to enable academic paper search.
