@@ -1,4 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Round-trip a staged table bundle in a disposable, socket-only PostgreSQL cluster."""
 
 from __future__ import annotations
@@ -9,6 +11,7 @@ import os
 import shlex
 import subprocess
 from collections import defaultdict
+from collections.abc import Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -16,6 +19,8 @@ from tempfile import TemporaryDirectory
 import psycopg
 from psycopg.types.json import Jsonb
 
+from pipelines.robotics.curation.table_projection_contract import Notice
+from pipelines.robotics.curation.table_projection_contract import Prose
 from pipelines.robotics.curation.table_projection_contract import StagingBundle
 from pipelines.robotics.curation.table_projection_contract import Table
 from pipelines.robotics.curation.table_projection_contract import TextRecord
@@ -106,14 +111,14 @@ def read_page(db: psycopg.Connection, document_id: str, page: int) -> list[dict]
     ]
 
 
-def verify_bundle(db: psycopg.Connection, bundle: StagingBundle) -> dict:
-    if not bundle.records:
+def verify_records(db: psycopg.Connection, records: Sequence[Table | Notice | Prose]) -> dict:
+    if not records:
         raise ValueError("No accepted records to verify")
     db.execute(_SCHEMA.read_text(encoding="utf-8"))
     rows = []
     cells = []
     image_refs = 0
-    for record in bundle.records:
+    for record in records:
         if isinstance(record, Table):
             for row in record.rows:
                 rows.append((record.record_id, row.number, row.role))
@@ -147,7 +152,7 @@ def verify_bundle(db: psycopg.Connection, bundle: StagingBundle) -> dict:
                     record.text if isinstance(record, TextRecord) else None,
                     Jsonb([image.model_dump() for image in record.images] if isinstance(record, TextRecord) else []),
                 )
-                for ordinal, record in enumerate(bundle.records, 1)
+                for ordinal, record in enumerate(records, 1)
             ],
         )
         cursor.executemany("INSERT INTO pg_temp.projection_rows (record_id, row_number, role) VALUES (%s,%s,%s)", rows)
@@ -159,21 +164,27 @@ def verify_bundle(db: psycopg.Connection, bundle: StagingBundle) -> dict:
         )
     _check_geometry(db)
     expected = defaultdict(list)
-    for record in bundle.records:
+    for record in records:
         expected[(record.source.document_id, record.source.pdf_page)].append(record.model_dump())
     if any(read_page(db, *page) != payload for page, payload in expected.items()):
         raise ValueError("Ordered page readback does not exactly match the staged bundle")
     return {
-        "projection_version": bundle.projection_version,
-        "staging_only": True,
-        "records": len(bundle.records),
+        "records": len(records),
         "source_pages": len(expected),
-        "pending_reviews": len(bundle.pending_reviews),
-        "counts": bundle.counts,
         "rows": len(rows),
         "anchored_cells": len(cells),
         "image_refs": image_refs,
         "exact_page_readback": True,
+    }
+
+
+def verify_bundle(db: psycopg.Connection, bundle: StagingBundle) -> dict:
+    return {
+        **verify_records(db, bundle.records),
+        "projection_version": bundle.projection_version,
+        "staging_only": True,
+        "pending_reviews": len(bundle.pending_reviews),
+        "counts": bundle.counts,
     }
 
 

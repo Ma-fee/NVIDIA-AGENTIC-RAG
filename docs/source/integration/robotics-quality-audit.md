@@ -94,4 +94,19 @@ Pass a staged bundle to the PostgreSQL round-trip check. It requires PostgreSQL 
 
 The command starts a disposable PostgreSQL cluster on a private Unix socket with TCP disabled. It does not read `deploy/.env` or connect to the formal library. It checks the bundle schema, loads temporary record, row and cell tables, and verifies foreign keys, ordered row numbering and non-overlapping, in-bounds spans. Then it reads back records by document ID and PDF page and compares the ordered normalized payloads exactly, including cell text, image references, prose and independent notices. Pending cases do not enter the staging tables. The cluster is shut down and removed on exit; the summary contains counts, not corpus text. The integration tests run when local server binaries are available (set `ROBOTICS_TEST_POSTGRES_BIN` to select them).
 
-The bundle and PostgreSQL check are **staging-only**. PostgreSQL has no published table projection yet. Before promotion, validate the staged image references against the formal asset catalog and S3 objects, broaden the review sample, and design the catalog projection for accepted records. The future retrieval adapter should read that typed projection without reparsing MinerU output. Keep source references in the formal records; preserve detailed review and parser evidence offline. Validate retrieval separately before any index cutover or external embedding calls.
+## Rehearse document release and rollback
+
+Use the same staged bundle to exercise the release lifecycle in a new **disposable** PostgreSQL cluster:
+
+```bash
+.venv/bin/python -m pipelines.robotics.storage.rehearse_projection_release \
+  /tmp/robotics-table-projection.json --postgres-bin "$(pg_config --bindir)"
+```
+
+The rehearsal schema is not a migration. The command accepts no target DSN, uses only a private Unix socket, and emits counts rather than record text. It needs at least one clean multi-page sample and one sample with pending reviews. It stages each document separately, checks the reader view before and after activation, then activates a second sample version and rolls back. The second version contains a subset of the first version's reviewed pages; the rehearsal treats each version as a complete **sample**, never as a complete document corpus.
+
+- **Stage:** a version identifies the ordered normalized records and pending reasons for one document. Restaging identical input returns the same version without adding rows or resetting its status. Any pending review holds the entire sample, including otherwise accepted records.
+- **Validate:** the staged rows must match the version fingerprint and page inventory, then pass the same normalized PostgreSQL round-trip and geometry checks. Failure leaves the version staged and the active pointer unchanged. A transient failure can be retried; a content correction creates a new version. A held version remains as review evidence rather than being edited in place.
+- **Publish or roll back:** a single transaction switches the document's active pointer. The caller supplies the generation it observed; concurrent or stale changes are rejected, including after a rollback. A rollback target must have been published before for that document. After an uncertain commit, reconcile the current pointer and generation before retrying. The sample reader can select only the view of active page records, not staged records or review reasons.
+
+The formal catalog has no published projection yet. Before applying this design to production, define and verify the full-document coverage manifest and document/page/asset provenance, check image references against the formal asset catalog and S3, and review the production schema and privileges. This rehearsal does not provide those release gates, a production writer, or a retrieval cutover. The future retrieval adapter should consume the published normalized records without reparsing MinerU output. Validate it separately before any index cutover or external embedding calls.

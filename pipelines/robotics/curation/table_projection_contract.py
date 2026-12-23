@@ -86,6 +86,9 @@ class Prose(TextRecord):
     kind: Literal["prose"] = "prose"
 
 
+ProjectionRecord = Annotated[Table | Notice | Prose, Field(discriminator="kind")]
+
+
 class PendingReview(Source):
     content_id: str = Field(pattern=CONTENT_ID)
     reason: ReviewReason
@@ -96,7 +99,7 @@ class StagingBundle(Contract):
     staging_only: Literal[True]
     source_cases: int = Field(gt=0)
     counts: dict[RecordKind, int]
-    records: list[Annotated[Table | Notice | Prose, Field(discriminator="kind")]]
+    records: list[ProjectionRecord]
     pending_reviews: list[PendingReview]
 
     @model_validator(mode="after")
