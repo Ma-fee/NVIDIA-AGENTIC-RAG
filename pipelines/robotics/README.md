@@ -23,7 +23,9 @@ The data root is selected with `ROBOTICS_DATA_ROOT` and defaults to
 `pdf_originals/` and the index to `metadata/document_index.json` below that root.
 Configure runtime secrets and storage endpoints in the ignored `deploy/.env`.
 For offline curation, set `ROBOTICS_CURATOR_SOURCE` to the `nemo_curator/` source
-directory if the `Curator` checkout is not next to this repository.
+directory if the `Curator` checkout is not next to this repository. See
+[corpus quality checks](../../docs/source/integration/robotics-quality-audit.md)
+for audit and staging workflows.
 
 Run from the repository root:
 

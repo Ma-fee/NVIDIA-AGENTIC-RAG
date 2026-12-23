@@ -1,0 +1,35 @@
+[
+  {
+    "document_id": "20b4c9a805c00577f931b9c746d15a0c568a68fe7ad6e3d759902e3567ede56c",
+    "content_id": "c:9ea8564ccbaa11a49b47",
+    "pdf_page": 176,
+    "tables": [{"first_row": 1, "last_row": 9, "header_rows": [1]}, {"first_row": 11, "last_row": 12, "header_rows": [11]}],
+    "spacer_rows": [10]
+  },
+  {
+    "document_id": "20b4c9a805c00577f931b9c746d15a0c568a68fe7ad6e3d759902e3567ede56c",
+    "content_id": "c:6776a9e6131ca30790c6",
+    "pdf_page": 160,
+    "tables": [{"first_row": 1, "last_row": 6, "header_rows": [1]}, {"first_row": 8, "last_row": 9, "header_rows": [8]}],
+    "spacer_rows": [7]
+  },
+  {
+    "document_id": "2c82bd3ac94bd968fa33bdf156db171a2c6df9828a170575493df48947511b72",
+    "content_id": "c:98af70b272b53a23af6b",
+    "pdf_page": 11,
+    "tables": [{"first_row": 1, "last_row": 9, "header_rows": [1]}]
+  },
+  {
+    "document_id": "49caf16838eefe34622e7986e663f701fa25651be0f498e146d4d6c051ad9d44",
+    "content_id": "c:ba1a52935f9ce7f5fcf0",
+    "pdf_page": 39,
+    "tables": [{"first_row": 1, "last_row": 5, "header_rows": [1]}]
+  },
+  {
+    "document_id": "c9450ae45436ccf2a9db8a3a5f986d68064d49e71a95c93cee2a524c263b18ca",
+    "content_id": "c:cad5109367879f24ae8e",
+    "pdf_page": 248,
+    "tables": [{"first_row": 1, "last_row": 9, "header_rows": [1]}],
+    "notice_rows": [10]
+  }
+]
