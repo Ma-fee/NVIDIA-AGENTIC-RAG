@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import json
 import time
+from threading import Event
 
 import httpx
 import pytest
@@ -174,6 +175,54 @@ def test_end_to_end_concurrency_resume_navigation_and_search(setup):
         assert client.post("/search", json={"query": " ", "section_id": "s1"}).status_code == 422
 
 
+def test_index_identity_and_scoped_search_contract(setup):
+    doc_id, catalog, objects = setup
+    app = create_app(transport=httpx.MockTransport(FakeAPI()), catalog=catalog, objects=objects)
+    text_id = hashlib.sha256(f"{doc_id}:text:1".encode()).hexdigest()
+    image_id = hashlib.sha256(f"{doc_id}:image:img1".encode()).hexdigest()
+    text_occurrences = [{"section_id": "s2", "sources": [{"pdf_page": 1}]}]
+    image_occurrences = [{"section_id": "s2", "pdf_page": 1, "role": "image"}]
+    with TestClient(app) as client:
+        assert ingest(client, doc_id)["status"] == "complete"
+        index = app.state.service.index
+        assert index.item_fingerprint(text_id) == hashlib.sha256(f"{MODEL}\0motor".encode()).hexdigest()
+        identity = objects.object_identity("images/diagram.png")
+        assert index.item_fingerprint(image_id) == hashlib.sha256(f"{MODEL}\0{identity}".encode()).hexdigest()
+
+        response = client.post("/search", json={"query": "motor", "document_id": doc_id, "section_id": "s2"})
+        assert response.status_code == 200
+        payload = response.json()
+        assert set(payload) == {"model", "results"} and payload["model"] == MODEL
+        (text,) = payload["results"]["text"]
+        (image,) = payload["results"]["image"]
+        common = {"document_id": doc_id, "document_title": "Manual", "source_filename": "manual.pdf"}
+        assert text.pop("lexical_score") > 0
+        assert text == {
+            **common,
+            "id": text_id,
+            "type": "text",
+            "text": "motor",
+            "score": pytest.approx(2.5 / 61),
+            "occurrences": text_occurrences,
+            "image_url": None,
+            "dense_score": pytest.approx(1.0),
+            "images": [],
+        }
+        assert image == {
+            **common,
+            "id": image_id,
+            "type": "image",
+            "text": "",
+            "score": pytest.approx(1.0),
+            "dense_score": pytest.approx(1.0),
+            "occurrences": image_occurrences,
+            "image_url": f"/images/{image_id}",
+            "linked_chunks": [
+                {"content_id": "1", "type": "text", "text": "motor", "pages": [1], "section_ids": ["s2"]}
+            ],
+        }
+
+
 def test_missing_key_and_api_errors_do_not_leak(setup, monkeypatch):
     doc_id, catalog, objects = setup
     monkeypatch.setenv("SILICONFLOW_API_KEY", "")
@@ -193,6 +242,34 @@ def test_missing_key_and_api_errors_do_not_leak(setup, monkeypatch):
         assert client.post("/search", json={"query": "motor"}).status_code == 502
 
 
+def test_shutdown_marks_running_ingestion_interrupted_and_retryable(setup):
+    doc_id, catalog, objects = setup
+    started = Event()
+
+    async def waiting_provider(_request):
+        started.set()
+        await asyncio.Event().wait()
+
+    app = create_app(transport=httpx.MockTransport(waiting_provider), catalog=catalog, objects=objects)
+    with TestClient(app) as client:
+        response = client.post("/ingestions", json={"document_id": doc_id})
+        assert response.status_code == 202
+        job_id = response.json()["job_id"]
+        assert started.wait(timeout=5), "ingestion never reached the mock embedder"
+        assert client.get("/health").json()["active_ingestion"] is True
+        assert client.get(f"/ingestions/{job_id}").json()["status"] == "running"
+        assert client.post("/ingestions", json={"document_id": doc_id}).status_code == 409
+
+    job = app.state.service.index.job(job_id)
+    assert job["status"] == "interrupted" and job["error"] == "Service stopped"
+    assert app.state.service.index.index_status(doc_id) == "partial"
+
+    retry_app = create_app(transport=httpx.MockTransport(FakeAPI()), catalog=catalog, objects=objects)
+    with TestClient(retry_app) as client:
+        assert ingest(client, doc_id)["status"] == "complete"
+        assert client.get("/documents").json()[0]["status"] == "ready"
+
+
 def test_retry_repairs_missing_vector_and_missing_object_errors(setup):
     doc_id, catalog, objects = setup
     fake = FakeAPI()
@@ -210,7 +287,11 @@ def test_retry_repairs_missing_vector_and_missing_object_errors(setup):
         assert client.post("/search", json={"query": "motor", "document_id": doc_id}).status_code == 409
 
 
-def test_search_links_text_images_bidirectionally(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("image_pages", "expected_pages", "expected_page"),
+    [([2, 7], [7], 7), ([2, 6, 7], [6, 7], None), ([2], [], None)],
+)
+def test_search_links_text_images_bidirectionally(tmp_path, monkeypatch, image_pages, expected_pages, expected_page):
     document_id = "b" * 64
     docs = [
         Document(
@@ -225,16 +306,22 @@ def test_search_links_text_images_bidirectionally(tmp_path, monkeypatch):
             source_object_key="source/motor-manual.pdf",
         )
     ]
-    sections = {document_id: [Section("s1", 0, "1", "Motor", None, [7], [])]}
+    sections = {document_id: [Section("s1", 0, "1", "Motor", None, [6, 7], [])]}
     table_text = '<table><tr><td><img src="images/diagram.png"/></td><td>motor</td></tr></table>'
-    chunks = {document_id: [Chunk("t1", "table", table_text, [{"section_id": "s1", "sources": [{"pdf_page": 7}]}])]}
+    occurrences = [{"section_id": "s1", "sources": [{"pdf_page": 6}, {"pdf_page": 7}]}]
+    chunks = {
+        document_id: [
+            Chunk("nav1", "navigation", "Contents\n![diagram](images/diagram.png)", occurrences),
+            Chunk("t1", "table", table_text, occurrences),
+        ]
+    }
     images = {
         document_id: [
             ImageAsset(
                 "img1",
                 [10, 10],
                 "images/diagram.png",
-                [{"section_id": "s1", "pdf_page": 7, "role": "image"}],
+                [{"section_id": "s1", "pdf_page": page, "role": "image"} for page in image_pages],
             )
         ]
     }
@@ -254,7 +341,9 @@ def test_search_links_text_images_bidirectionally(tmp_path, monkeypatch):
         linked_image = text_result["images"][0]
         assert linked_image["asset_id"] == "img1"
         assert linked_image["ref"] == "diagram.png"
-        assert linked_image["page"] == 7
+        assert linked_image["page"] == expected_page
+        assert linked_image["pages"] == expected_pages
+        assert [o["pdf_page"] for o in linked_image["occurrences"]] == image_pages
         assert client.get(linked_image["image_url"]).content == b"fake-png"
 
         image_result = client.post(
@@ -263,7 +352,7 @@ def test_search_links_text_images_bidirectionally(tmp_path, monkeypatch):
         ).json()["results"]["image"][0]
         assert len(image_result["linked_chunks"]) == 1
         assert image_result["linked_chunks"][0]["content_id"] == "t1"
-        assert image_result["linked_chunks"][0]["pages"] == [7]
+        assert image_result["linked_chunks"][0]["pages"] == [6, 7]
         assert image_result["linked_chunks"][0]["section_ids"] == ["s1"]
 
 
@@ -284,7 +373,7 @@ def test_search_rewrites_table_image_refs_and_adds_table_metadata(tmp_path, monk
     ]
     sections = {document_id: [Section("s1", 0, "1", "Motor", None, [7], [])]}
     table_text = (
-        "<table><tr><td>Model</td><td>Code</td></tr>"
+        "<table><tr><th>Model</th><th>Code</th></tr>"
         "<tr><td>IRB 360</td><td>3HAC030005-010</td></tr>"
         '<tr><td><img src="images/diagram.png"/></td><td>motor</td></tr></table>'
     )
@@ -315,6 +404,7 @@ def test_search_rewrites_table_image_refs_and_adds_table_metadata(tmp_path, monk
         assert entry["lexical_score"] > 0
         assert entry["table"]["row_count"] == 3
         assert entry["table"]["headers"] == ["Model", "Code"]
+        assert entry["table"]["requires_html_context"] is False
         assert entry["table"]["matched_rows"][0]["row_index"] == 1
         assert "3HAC030005-010" in entry["table"]["matched_rows"][0]["text"]
         assert len(entry["images"]) == 1

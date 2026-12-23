@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-from pipelines.robotics.curation.curate_mineru_document import normalize_navigation
+from pipelines.robotics.curation.document_curation import normalize_navigation
 
 
 def test_navigation_uses_nearest_existing_ancestor_and_sorts_pages():

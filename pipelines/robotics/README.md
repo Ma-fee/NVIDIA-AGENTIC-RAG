@@ -15,8 +15,25 @@ pipelines/robotics/
   parsing/       MinerU VLM parser and heartbeat watchdog
   curation/      Curator-based cleaning, deduplication and chunking
   storage/       S3/PostgreSQL sync, inventory audits and local cleanup
-  retrieval/     Retrieval regression evaluation
+  retrieval/     Read-only retrieval evaluation and index audits
 ```
+
+Command names identify an action and its target: `sync_library` writes corpus
+storage, `audit_library_inventory` inspects it, and `cleanup_redundant` previews
+removals unless explicitly applied. Keep deployed command paths stable; put reusable
+artifact classification in `robotics_knowledge.domain.artifacts` instead of importing
+it from another command or a write workflow. In `curation/`, the imperative
+module `curate_mineru_document.py` is the stable CLI and owns optional sync;
+`document_curation.py` owns the local artifact workflow, and `embedding_chunks.py`
+implements chunking. The document workflow itself does not write to S3 or PostgreSQL.
+
+| Stage | Reads | Produces / resumes from |
+| --- | --- | --- |
+| Acquisition | Document metadata and source PDFs | Local `pdf_originals/` and `metadata/document_index.json` |
+| Parsing | Original PDFs | MinerU parts and per-part state under `parsed/` |
+| Curation | Complete, source-matching parts | Curated output for sync; the batch skips documents already curated in PostgreSQL |
+| Storage sync | Local source, parse and curated artifacts | PostgreSQL curated records and S3 objects; separate from retrieval ingestion |
+| Retrieval evaluation | Local retrieval HTTP API or a disposable copy of Chroma | Regression and ANN audit reports; does not write source data or the active index |
 
 The data root is selected with `ROBOTICS_DATA_ROOT` and defaults to
 `robotics_library/` at the repository root. The acquisition tools write PDFs to

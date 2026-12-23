@@ -14,6 +14,8 @@ planner/researcher-callable knowledge tool.
   can wrap it as `queries: str | list[str]`)
 - Output: knowledge-layer-compatible text with `Source:` and `Citation:` lines,
   captured by `SourceRegistryMiddleware` and accepted by citation verification.
+  Results with multiple source pages list them for PDF verification but cite
+  only the filename, since a result does not localize individual sentences.
   Linked images are emitted as absolute URLs using the configured service base
   URL; matched table rows are included when lexical table-row retrieval hits.
 

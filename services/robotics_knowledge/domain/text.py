@@ -38,15 +38,24 @@ class _TableParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.rows: list[list[str]] = []
+        self.has_spans = False
+        self.table_count = 0
+        self.first_row_is_header = False
         self._row: list[str] | None = None
+        self._row_is_header = True
         self._cell_parts: list[str] | None = None
 
     def handle_starttag(self, tag: str, attrs) -> None:  # noqa: ANN001
         tag = tag.lower()
-        if tag == "tr":
+        if tag == "table":
+            self.table_count += 1
+        elif tag == "tr":
             self._finish_row()
             self._row = []
         elif tag in {"td", "th"}:
+            cell_attrs = dict(attrs)
+            self.has_spans |= any((cell_attrs.get(key) or "1").strip() != "1" for key in ("rowspan", "colspan"))
+            self._row_is_header &= tag == "th" and (cell_attrs.get("scope") or "col").strip().lower() == "col"
             self._finish_cell()
             if self._row is None:
                 self._row = []
@@ -79,22 +88,40 @@ class _TableParser(HTMLParser):
         self._finish_cell()
         if self._row:
             if any(cell for cell in self._row):
+                if not self.rows:
+                    self.first_row_is_header = self._row_is_header
                 self.rows.append(self._row)
         self._row = None
+        self._row_is_header = True
 
 
-def parse_table_cells(text: str) -> list[list[str]]:
-    """Parse HTML table rows into cleaned cell strings."""
+def _parse_table(text: str) -> _TableParser | None:
     if "<table" not in text.lower():
-        return []
+        return None
     parser = _TableParser()
     try:
         parser.feed(text)
         parser.close()
         parser._finish_row()  # noqa: SLF001
     except Exception:
-        return []
-    return parser.rows
+        return None
+    return parser
+
+
+def parse_table_cells(text: str) -> list[list[str]]:
+    """Parse HTML table rows into cleaned cell strings."""
+    parsed = _parse_table(text)
+    return parsed.rows if parsed else []
+
+
+def table_evidence_layout(text: str) -> tuple[int, bool, list[str]]:
+    """Return text row count, whether original HTML is needed, and explicit column headers."""
+    parsed = _parse_table(text)
+    if not parsed:
+        return 0, False, []
+    complex_layout = parsed.has_spans or parsed.table_count != 1
+    headers = parsed.rows[0] if parsed.rows and parsed.first_row_is_header and not complex_layout else []
+    return len(parsed.rows), complex_layout, headers
 
 
 def parse_table_rows(text: str) -> list[str]:

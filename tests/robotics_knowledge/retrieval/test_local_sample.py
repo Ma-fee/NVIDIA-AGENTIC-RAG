@@ -19,7 +19,7 @@ from robotics_knowledge.domain.models import Section
 from robotics_knowledge.interfaces.retrieval_api import create_app
 
 ROOT = Path(__file__).resolve().parents[3] / "robotics_library"
-SPEC = importlib.util.spec_from_file_location("robotics_test_fakes", Path(__file__).with_name("test_app.py"))
+SPEC = importlib.util.spec_from_file_location("robotics_test_fakes", Path(__file__).with_name("test_retrieval_api.py"))
 test_module = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = test_module
 SPEC.loader.exec_module(test_module)

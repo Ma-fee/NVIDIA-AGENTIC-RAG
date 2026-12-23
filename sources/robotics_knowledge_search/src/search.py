@@ -94,7 +94,9 @@ def render_results(
     for index, entry in enumerate(entries, 1):
         filename = _source_filename(entry)
         pages = _extract_pages(entry.get("occurrences"))
-        page = pages[0] if pages else None
+        # A chunk may span pages or occur in multiple places. Its metadata does
+        # not map individual sentences to pages, so do not assert a single page.
+        page = pages[0] if len(pages) == 1 else None
         citation = f"{filename}, p.{page}" if page is not None else filename
         content_type = str(entry.get("type") or "text")
         section_ids = _extract_section_ids(entry.get("occurrences"))
@@ -103,6 +105,8 @@ def render_results(
         lines.append(f"Source: {filename}")
         if page is not None:
             lines.append(f"Page: {page}")
+        elif pages:
+            lines.append(f"Pages (verify the relevant passage): {', '.join(map(str, pages))}")
         lines.append(f"Citation: {citation}")
         lines.append(f"Content Type: {content_type}")
         if section_ids:
@@ -127,7 +131,12 @@ def render_results(
             if isinstance(row_count, int):
                 lines.append(f"Table Rows: {row_count}")
             matched_rows = table.get("matched_rows")
-            if isinstance(matched_rows, list) and matched_rows:
+            if table.get("requires_html_context") is True:
+                lines.append("Table layout: use the original HTML; flattened row hints omit layout context.")
+            elif isinstance(matched_rows, list) and matched_rows:
+                headers = table.get("headers")
+                if isinstance(headers, list) and headers and all(isinstance(header, str) for header in headers):
+                    lines.append(f"Table Column Headers: {' | '.join(headers)}")
                 lines.append("Matched Table Rows:")
                 for row in matched_rows[:3]:
                     if not isinstance(row, dict):
@@ -159,7 +168,10 @@ def render_results(
                 "Related text:\n" + "\n".join(snippets) if snippets else "[No text content available for this result]"
             )
         if len(content) > max_content_chars:
-            content = content[: max_content_chars - 3] + "..."
+            if content_type == "table" and "<table" in content.lower():
+                content = "[Table HTML omitted because it exceeds the output limit; verify the cited PDF.]"
+            else:
+                content = content[: max_content_chars - 3] + "..."
         lines.append(content)
         lines.append("")
 

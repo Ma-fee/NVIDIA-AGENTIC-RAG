@@ -15,7 +15,7 @@ import json
 from collections import Counter
 from pathlib import Path
 
-from robotics_knowledge.application.library_sync import artifact_type_for
+from robotics_knowledge.domain.artifacts import artifact_type_for
 
 TARGET_TYPES = {
     "result_zip",

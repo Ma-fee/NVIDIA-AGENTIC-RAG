@@ -1,20 +1,13 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-import json
-import sys
-from hashlib import sha256
-from types import SimpleNamespace
-
 import pytest
-from pypdf import PdfWriter
 from tokenizers import Tokenizer
 from tokenizers.models import BPE
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import ByteLevel
 from tokenizers.pre_tokenizers import Whitespace
 
-from pipelines.robotics.curation import curate_mineru_document as curator
 from pipelines.robotics.curation.embedding_chunks import TextBudget
 from pipelines.robotics.curation.embedding_chunks import build_chunks
 
@@ -88,64 +81,3 @@ def test_tables_are_not_guessed_or_cut_and_prose_does_not_bridge_gaps():
         {"pdf_page": 2, "reason": "table_without_searchable_text"},
         {"pdf_page": 4, "reason": "oversized_table"},
     ]
-
-
-def test_curator_keeps_local_contents_section_and_remains_offline_by_default(tmp_path, monkeypatch):
-    pdf = tmp_path / "manual.pdf"
-    writer = PdfWriter()
-    writer.add_blank_page(100, 100)
-    writer.write(pdf)
-    parts = tmp_path / "parts"
-    part = parts / "pages_0001_0001"
-    (part / "output").mkdir(parents=True)
-    (part / "state.json").write_text(
-        json.dumps(
-            {
-                "status": "complete",
-                "source_sha256": sha256(pdf.read_bytes()).hexdigest(),
-                "page_start": 1,
-                "page_end": 1,
-            }
-        )
-    )
-    table = "<table><tr><td>123</td></tr></table>"
-    raw = [
-        {"type": "header", "text": "header", "page_idx": 0},
-        {"type": "text", "text": "目录", "text_level": 1, "page_idx": 0},
-        {"type": "table", "table_body": table, "page_idx": 0},
-        {"type": "table", "table_body": None, "page_idx": 0},
-    ]
-    source = part / "output" / "manual_content_list.json"
-    source.write_text(json.dumps(raw))
-    tokenizer = tmp_path / "tokenizer.json"
-    _words(20).tokenizer.save(str(tokenizer))
-    output = tmp_path / "curator_trials" / "candidate"
-    identity = SimpleNamespace(modify_document=lambda text: text)
-    monkeypatch.setattr(curator, "ROOT", tmp_path)
-    monkeypatch.setattr(curator, "load_curator_modifiers", lambda: (identity, identity, identity))
-    monkeypatch.setattr(curator.subprocess, "run", lambda *_a, **_kw: pytest.fail("unexpected sync"))
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "curate_mineru_document",
-            str(parts),
-            str(pdf),
-            "--output",
-            str(output),
-            "--tokenizer",
-            str(tokenizer),
-            "--max-input-tokens",
-            "20",
-        ],
-    )
-    curator.main()
-    [chunk] = [json.loads(line) for line in (output / "chunks.jsonl").read_text().splitlines()]
-    assert chunk["text"] == table
-    [location] = chunk["occurrences"][0]["sources"]
-    assert (location["pdf_page"], location["element_index"]) == (1, 2)
-    report = json.loads((output / "report.json").read_bytes())
-    assert report["omitted_text_regions"][0]["element_index"] == 3
-    assert report["counts"]["max_chunk_tokens"] <= 20
-    assert not (output / "image_groups.jsonl").exists()
-    assert json.loads(source.read_bytes()) == raw

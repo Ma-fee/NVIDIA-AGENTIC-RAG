@@ -48,6 +48,8 @@ functions:
     retrieval_url: ${ROBOTICS_RETRIEVAL_URL:-http://127.0.0.1:8765}
     modality: text
     top_k: 5
+    # Per-result character guard, not a model token or context limit.
+    max_content_chars: 32768
 
   intent_classifier:
     _type: intent_classifier

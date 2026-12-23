@@ -64,8 +64,10 @@ def test_render_results_uses_knowledge_citation_contract():
     output = render_results(_sample_payload()["results"]["text"], max_content_chars=4000)
 
     assert "Source: 3HAC030005-010__Product manual IRB 360.pdf" in output
-    assert "Citation: 3HAC030005-010__Product manual IRB 360.pdf, p.203" in output
-    assert "Page: 203" in output
+    assert "Citation: 3HAC030005-010__Product manual IRB 360.pdf\n" in output
+    assert "Pages (verify the relevant passage): 203, 204" in output
+    assert "Citation: 3HAC030005-010__Product manual IRB 360.pdf, p.205" in output
+    assert "Page: 205" in output
     assert "Content Type: table" in output
     assert "Section: sec:4.3.13" in output
     assert "Relevance Score: 0.9123" in output
@@ -109,6 +111,7 @@ def test_render_results_uses_base_url_and_table_metadata():
                 "images": [{"image_url": "/images/abc", "page": 7}],
                 "table": {
                     "row_count": 2,
+                    "headers": ["Parameter", "Value"],
                     "matched_rows": [{"row_index": 1, "text": "Torque | 12 Nm"}],
                 },
             }
@@ -119,8 +122,39 @@ def test_render_results_uses_base_url_and_table_metadata():
 
     assert "Image: http://127.0.0.1:8765/images/abc (p.7)" in output
     assert "Table Rows: 2" in output
+    assert "Table Column Headers: Parameter | Value" in output
     assert "Matched Table Rows:" in output
     assert "- row 1: Torque | 12 Nm" in output
+
+
+@pytest.mark.parametrize("limit", [100, 4000])
+def test_render_results_preserves_merged_table_html_or_omits_it_atomically(limit):
+    html = (
+        '<table><tr><th colspan="2">Connector A</th><th colspan="2">Connector B</th></tr>'
+        "<tr><td>X</td><td>12</td><td>Y</td><td>13</td></tr></table>"
+    )
+    output = render_results(
+        [
+            {
+                "source_filename": "manual.pdf",
+                "type": "table",
+                "text": html,
+                "table": {
+                    "requires_html_context": True,
+                    "matched_rows": [{"row_index": 1, "text": "X | 12 | Y | 13"}],
+                },
+                "occurrences": [{"sources": [{"pdf_page": 7}]}],
+            },
+        ],
+        max_content_chars=limit,
+    )
+    assert "Citation: manual.pdf, p.7" in output
+    assert "Matched Table Rows:" not in output
+    if limit >= len(html):
+        assert html in output
+    else:
+        assert "<table" not in output
+        assert "verify the cited PDF" in output
 
 
 def test_render_results_truncates_content():
@@ -174,7 +208,8 @@ async def test_search_posts_query_and_formats_citations():
         "payload": {"query": "更换轴4电机", "top_k": 3, "modality": "both"},
     }
     assert "Found 2 relevant document(s)" in output
-    assert "Citation: 3HAC030005-010__Product manual IRB 360.pdf, p.203" in output
+    assert "Pages (verify the relevant passage): 203, 204" in output
+    assert "Citation: 3HAC030005-010__Product manual IRB 360.pdf, p.205" in output
 
 
 @pytest.mark.asyncio

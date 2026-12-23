@@ -26,6 +26,8 @@ packages = [
     "robotics_knowledge",
     "robotics_knowledge.domain",
     "robotics_knowledge.application",
+    "robotics_knowledge.application.library_sync",
+    "robotics_knowledge.application.retrieval",
     "robotics_knowledge.infrastructure",
     "robotics_knowledge.interfaces",
 ]
