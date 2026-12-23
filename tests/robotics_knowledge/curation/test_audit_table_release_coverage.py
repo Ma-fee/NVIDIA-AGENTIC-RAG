@@ -13,6 +13,7 @@ pytest.importorskip("lxml")
 
 from pypdf import PdfWriter  # noqa: E402
 
+from pipelines.robotics.curation.audit_table_release_coverage import MissingRegionReview  # noqa: E402
 from pipelines.robotics.curation.audit_table_release_coverage import audit  # noqa: E402
 from pipelines.robotics.curation.stage_table_projection import ReviewCase  # noqa: E402
 from pipelines.robotics.curation.stage_table_projection import ReviewGroup  # noqa: E402
@@ -100,6 +101,57 @@ def test_empty_raw_table_body_and_unreviewed_page_block_coverage(local_corpus):
     assert result["dispositions"] == {"accepted_review": 1, "missing_curated_source": 2}
     assert result["missing_curated_regions_with_body"] == 1
     assert [r["has_table_body"] for r in result["documents"][0]["missing_curated_regions"]] == [False, True]
+
+
+@pytest.fixture
+def gap_review(local_corpus):
+    _, _, raw, _, case = local_corpus
+    elements = json.loads(raw.read_bytes())
+    elements.append({"type": "table", "page_idx": 1, "bbox": _BOX})
+    raw.write_text(json.dumps(elements), encoding="utf-8")
+    return MissingRegionReview(
+        document_id=case.document_id,
+        pdf_page=2,
+        part=_PART,
+        element_index=1,
+        bbox=tuple(_BOX),
+        has_table_body=False,
+        source_layout="heading_only",
+    )
+
+
+def test_pdf_layout_review_never_clears_a_missing_region(local_corpus, gap_review):
+    root, _, _, _, case = local_corpus
+    baseline = audit(root, [case])
+    result = audit(root, [case], gap_reviews=(gap_review,))
+    assert baseline["missing_region_pdf_review"] == {"reviewed": 0, "not_reviewed": 1, "source_layouts": {}}
+    assert result["missing_region_pdf_review"] == {
+        "reviewed": 1,
+        "not_reviewed": 0,
+        "source_layouts": {"heading_only": 1},
+    }
+    assert result["documents"][0]["missing_curated_regions"][0]["pdf_source_layout"] == "heading_only"
+    assert result["documents_complete_for_detected_tables"] == 0
+    assert result["dispositions"] == baseline["dispositions"]
+
+
+@pytest.mark.parametrize("update", [{"bbox": (13, 50, 350, 180)}, {"has_table_body": True}, {"pdf_page": 1}])
+def test_stale_pdf_gap_review_is_rejected(local_corpus, gap_review, update):
+    root, _, _, _, case = local_corpus
+    with pytest.raises(ValueError, match="Missing-region|missing-region"):
+        audit(root, [case], gap_reviews=(gap_review.model_copy(update=update),))
+
+
+def test_duplicate_pdf_gap_review_is_rejected(local_corpus, gap_review):
+    root, _, _, _, case = local_corpus
+    with pytest.raises(ValueError, match="Duplicate missing-region review"):
+        audit(root, [case], gap_reviews=(gap_review, gap_review))
+
+
+def test_pdf_gap_review_cannot_annotate_an_existing_curated_occurrence(local_corpus, gap_review):
+    root, _, _, _, case = local_corpus
+    with pytest.raises(ValueError, match="does not match the verified inventory"):
+        audit(root, [case], gap_reviews=(gap_review.model_copy(update={"pdf_page": 1, "element_index": 0}),))
 
 
 def test_same_content_on_same_page_needs_occurrence_level_evidence(local_corpus):

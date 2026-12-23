@@ -12,6 +12,7 @@ from collections import defaultdict
 from hashlib import file_digest
 from pathlib import Path
 from typing import Annotated
+from typing import Literal
 from typing import NamedTuple
 
 from pydantic import Field
@@ -25,6 +26,7 @@ from pipelines.robotics.curation.stage_table_projection import ReviewCase
 from pipelines.robotics.curation.stage_table_projection import stage
 from pipelines.robotics.curation.table_projection_contract import CONTENT_ID
 from pipelines.robotics.curation.table_projection_contract import Contract
+from pipelines.robotics.curation.table_projection_contract import Source
 from pipelines.robotics.curation.table_projection_contract import StagingBundle
 from pipelines.robotics.parsing.mineru_local_parts import iter_verified_parts
 
@@ -33,6 +35,14 @@ class IndexedPDF(Contract, extra="ignore"):
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     pages: PositiveInt
     pdf_path: str = Field(min_length=1)
+
+
+class MissingRegionReview(Source):
+    part: str = Field(pattern=r"^pages_\d{4,}_\d{4,}$")
+    element_index: int = Field(ge=0)
+    bbox: tuple[int, int, int, int]
+    has_table_body: bool
+    source_layout: Literal["table", "mixed", "prose", "heading_only", "uncertain"]
 
 
 class Location(NamedTuple):
@@ -161,7 +171,37 @@ def _audit_document(
     return {"pdf_pages": pages, **_compare(raw, curated, planned, pending)}
 
 
-def audit(root: Path, cases: list[ReviewCase]) -> dict:
+def _annotate_missing_regions(documents: list[dict], reviews: tuple[MissingRegionReview, ...]) -> dict:
+    by_location = {}
+    for review in reviews:
+        key = (review.document_id, Location(review.pdf_page, review.part, review.element_index, review.bbox))
+        if key in by_location:
+            raise ValueError("Duplicate missing-region review")
+        by_location[key] = review
+    layouts = Counter()
+    not_reviewed = 0
+    for document in documents:
+        for gap in document.get("missing_curated_regions", []):
+            location = Location(gap["pdf_page"], gap["part"], gap["element_index"], gap["bbox"])
+            review = by_location.pop((document["document_id"], location), None)
+            if review is None:
+                not_reviewed += 1
+            elif gap["has_table_body"] != review.has_table_body:
+                raise ValueError("Missing-region table body presence changed since PDF review")
+            else:
+                # This is triage, not an exclusion or a replacement curation record.
+                gap["pdf_source_layout"] = review.source_layout
+                layouts[review.source_layout] += 1
+    if by_location:
+        raise ValueError("A missing-region review does not match the verified inventory")
+    return {
+        "reviewed": sum(layouts.values()),
+        "not_reviewed": not_reviewed,
+        "source_layouts": dict(sorted(layouts.items())),
+    }
+
+
+def audit(root: Path, cases: list[ReviewCase], *, gap_reviews: tuple[MissingRegionReview, ...] = ()) -> dict:
     index = TypeAdapter(list[IndexedPDF]).validate_json((root / "metadata/document_index.json").read_bytes())
     indexed = {entry.sha256 for entry in index}
     if not index or len(indexed) != len(index):
@@ -199,6 +239,7 @@ def audit(root: Path, cases: list[ReviewCase]) -> dict:
         except (OSError, ValueError, TypeError, KeyError, PyPdfError) as exc:
             result = {"local_table_review_complete": False, "error_type": type(exc).__name__}
         documents.append({"document_id": doc, **result})
+    gap_review_summary = _annotate_missing_regions(documents, gap_reviews)
     dispositions: Counter[str] = Counter()
     for document in documents:
         dispositions.update(document.get("dispositions", {}))
@@ -217,6 +258,7 @@ def audit(root: Path, cases: list[ReviewCase]) -> dict:
             loc["has_table_body"] for d in documents for loc in d.get("missing_curated_regions", [])
         ),
         "review_cases_without_raw_match": sum(d.get("review_cases_without_raw_match", 0) for d in documents),
+        "missing_region_pdf_review": gap_review_summary,
         "documents": documents,
     }
 
@@ -225,10 +267,16 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("data_root", type=Path)
     parser.add_argument("review_plan", type=Path)
+    parser.add_argument("--gap-reviews", type=Path, help="Optional PDF layout findings for missing curated regions")
     args = parser.parse_args()
     try:
         cases = TypeAdapter(list[ReviewCase]).validate_json(args.review_plan.read_bytes())
-        result = audit(args.data_root, cases)
+        gap_reviews = (
+            TypeAdapter(tuple[MissingRegionReview, ...]).validate_json(args.gap_reviews.read_bytes())
+            if args.gap_reviews is not None
+            else ()
+        )
+        result = audit(args.data_root, cases, gap_reviews=gap_reviews)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         print(json.dumps({"error_type": type(exc).__name__}))
         return 2
