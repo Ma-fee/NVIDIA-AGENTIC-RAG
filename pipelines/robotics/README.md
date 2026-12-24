@@ -35,10 +35,14 @@ implements chunking. The document workflow itself does not write to S3 or Postgr
 | Storage sync | Local source, parse and curated artifacts | PostgreSQL curated records and S3 objects; separate from retrieval ingestion |
 | Retrieval evaluation | Local retrieval HTTP API or a disposable copy of Chroma | Regression and ANN audit reports; does not write source data or the active index |
 
-The data root is selected with `ROBOTICS_DATA_ROOT` and defaults to
-`robotics_library/` at the repository root. The acquisition tools write PDFs to
-`pdf_originals/` and the index to `metadata/document_index.json` below that root.
-Configure runtime secrets and storage endpoints in the ignored `deploy/.env`.
+Set `ROBOTICS_DATA_ROOT` to an absolute directory outside the repository to
+keep corpus data separate from source code. The default remains
+`robotics_library/` at the repository root for local development; it can also be
+an ignored compatibility symlink to an external directory. The acquisition tools
+write PDFs to `pdf_originals/` and the index to `metadata/document_index.json`
+below the data root. Export the variable in the shell that runs the pipeline
+commands. Configure local runtime paths, secrets, and storage endpoints in the
+ignored `deploy/.env`.
 For offline curation, set `ROBOTICS_CURATOR_SOURCE` to the `nemo_curator/` source
 directory if the `Curator` checkout is not next to this repository. See
 [corpus quality checks](../../docs/source/integration/robotics-quality-audit.md)

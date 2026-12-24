@@ -32,7 +32,7 @@ From the repository root, ensure `SILICONFLOW_API_KEY` is set in the shell and t
 
 To verify the key is available without printing it, run `test -n "$SILICONFLOW_API_KEY" && echo configured`. A process started by systemd, cron, or another terminal does not necessarily inherit `.bashrc` variables. When the key is absent, health and navigation remain available; embedding requests fail with HTTP 503. Stop the server with Ctrl+C.
 
-By default, the SQLite catalog and Chroma files are written to `robotics_library/retrieval_index/`; override with `ROBOTICS_INDEX_DIR`. Structured source data is read from PostgreSQL and image bytes from S3; those source records are not modified. Keep `robotics_library/` excluded from Git.
+The SQLite catalog and Chroma files default to `retrieval_index/` under `ROBOTICS_DATA_ROOT` (or under `robotics_library/` if the data root is unset). Set `ROBOTICS_DATA_ROOT` to an absolute path outside the repository in `deploy/.env` to keep local data separate from source code. Preserve `ROBOTICS_INDEX_DIR` if you use a nondefault index; update it to the moved index's path before starting the service. An ignored `robotics_library` symlink can preserve compatibility with older commands that reference the repository-relative path. Structured source data is read from PostgreSQL and image bytes from S3; those stores are not moved by changing the local data root.
 
 Optional settings:
 
@@ -66,6 +66,12 @@ curl --noproxy '*' -fsS http://127.0.0.1:8000/v1/data_sources
 ```
 
 Set `ROBOTICS_RETRIEVAL_URL` if using a different loopback retrieval port. Check that `robotics_library` appears in the source list. Health and source listing do not test a model request. The profile sets `max_content_chars: 32768` as a per-result character guard and `max_tokens: 8192` as the model's maximum output tokens. Neither setting enforces a total input/output token budget; long histories and multiple tool results can exceed a desired context budget. Deep research can additionally truncate older tool messages. Treat this deployment as local and single-user. During a model-backed run, the query and retrieved excerpts may be sent to DeepSeek; confirm that this is permitted separately from embedding upload. Local Relay traces and checkpoints can contain research data; protect their state directory.
+
+### Use PostgreSQL for local Agent state
+
+The robotics profile supports `NAT_JOB_STORE_DB_URL` for jobs, ownership records, events, and artifacts, and `DEEP_RESEARCHER_CHECKPOINT_DB` for LangGraph checkpoints. Set both in the ignored `deploy/.env` before starting the Agent to override its SQLite defaults. For a local installation using one PostgreSQL database, use separate schemas for job storage and checkpoints. The job-store URL can use `postgresql+psycopg://`; the checkpointer requires a plain `postgresql://` URL. Select each schema through the connection's `search_path` and shell-quote URLs containing `&`. Neither setting changes the retrieval service's BM25 or Chroma index.
+
+Changing a URL does not migrate historical data. Stop writers, take consistent SQLite backups that include committed WAL data, initialize the PostgreSQL tables with the installed runtime, and verify migrated job rows, linked ownership records, and event IDs before switching. Do not copy nonempty SQLite checkpoint tables directly into PostgreSQL: their storage formats differ and require a separately validated migration. Preserve both source databases for rollback. Once the new stores receive writes, reconcile those writes before reverting the URLs.
 
 ### Register and verify the search plugin
 
