@@ -1214,6 +1214,7 @@ requires-dist = [
     { name = "boto3", marker = "extra == 's3'", specifier = ">=1.35.0,<2" },
     { name = "data-designer", specifier = ">=1.2.0" },
     { name = "deepagents", specifier = ">=0.7.4,<0.8" },
+    { name = "dspy", marker = "extra == 'dspy'", specifier = ">=3.5.1,<4" },
     { name = "en-core-web-lg", marker = "extra == 'pii'", url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl" },
     { name = "knowledge-layer", extras = ["all"], editable = "../sources/knowledge_layer" },
     { name = "langchain-modal", specifier = "==0.0.6" },
@@ -1259,7 +1260,7 @@ requires-dist = [
     { name = "statsmodels", marker = "extra == 'sandboxed-python-test'", specifier = ">=0.14" },
     { name = "yapf", marker = "extra == 'dev'", specifier = ">=0.40.0" },
 ]
-provides-extras = ["pii", "s3", "sandboxed-python-test", "dev", "docs", "viz"]
+provides-extras = ["pii", "s3", "sandboxed-python-test", "dev", "docs", "viz", "dspy"]
 
 [package.metadata.requires-dev]
 dev = [

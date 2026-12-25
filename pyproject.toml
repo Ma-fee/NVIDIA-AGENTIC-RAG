@@ -103,6 +103,9 @@ docs = [
 viz = [
     "pygraphviz>=1.11",
 ]
+dspy = [
+    "dspy>=3.5.1,<4",
+]
 
 [tool.deep-researcher.openshell]
 release-tag = "v0.0.88"
