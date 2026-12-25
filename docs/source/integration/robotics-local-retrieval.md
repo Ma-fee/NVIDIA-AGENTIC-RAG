@@ -112,6 +112,12 @@ Curation sorts and deduplicates section page lists. If an intermediate numbered 
 
 Start one asynchronous ingestion using `POST /ingestions` with `{"document_id":"<id>"}`; it reads the document's `chunks` and `image_assets` from PostgreSQL and image bytes from S3. Poll `GET /ingestions/{job_id}` for counts and status. A second ingestion is rejected with 409 while one is active. A bounded queue and worker pool limit work in memory; ingestion and search share the embedding concurrency limit. Transient network and 429/5xx errors are retried with bounded backoff. Jobs and index status are recorded in local SQLite; interrupted and failed jobs are not resumed automatically. Submit the same document again to resume: unchanged items with existing vectors are skipped. Deletions of stale items occur after a successful complete ingestion. A partially indexed document is not searchable. These guarantees apply only to a single service process; multiple workers or independent processes sharing one index are unsupported.
 
+`POST /chunk-search` returns ranked curated text/table chunks and accepts `ranking` as `bm25`, `dense`, or
+`hybrid`. `exclude_chunk_ids` excludes chunks already shown in the current trajectory; ranking continues over a
+larger candidate pool to fill `top_k`. `POST /section-chunks` reads one selected TOC section directly in PDF/TOC
+order with `offset`, `limit` (1–100), and `include_descendants`; it does not embed a query or rank by BM25/vector.
+These endpoints support the chunk-native NAT function group `robotics_chunk_tools` documented in the tool README.
+
 `POST /search` accepts for example:
 
 ```json

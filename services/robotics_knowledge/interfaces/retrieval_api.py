@@ -40,6 +40,29 @@ class SearchRequest(BaseModel):
     document_id: str | None = None
     section_id: str | None = None
     include_descendants: bool = True
+    ranking: Literal["bm25", "dense", "hybrid"] = "hybrid"
+
+
+class ChunkSearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=10000)
+    top_k: int = Field(default=8, ge=1, le=50)
+    document_id: str | None = None
+    section_id: str | None = None
+    include_descendants: bool = True
+    ranking: Literal["bm25", "dense", "hybrid"] = "hybrid"
+    exclude_chunk_ids: list[str] = Field(default_factory=list, max_length=1000)
+
+
+class ChunkSectionRequest(BaseModel):
+    document_id: str = Field(min_length=64, max_length=64)
+    section_id: str = Field(min_length=1, max_length=256)
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=20, ge=1, le=100)
+    include_descendants: bool = True
+
+
+class ChunkSampleRequest(BaseModel):
+    limit: int = Field(default=20, ge=1, le=100)
 
 
 def _error(status_code: int, message: str) -> JSONResponse:
@@ -112,7 +135,34 @@ def create_app(settings: Settings | None = None, transport=None, catalog=None, o
             document_id=request.document_id,
             section_id=request.section_id,
             include_descendants=request.include_descendants,
+            ranking=request.ranking,
         )
+
+    @app.post("/chunk-search")
+    async def chunk_search(request: ChunkSearchRequest):
+        return await app.state.service.chunk_search(
+            query=request.query,
+            top_k=request.top_k,
+            document_id=request.document_id,
+            section_id=request.section_id,
+            include_descendants=request.include_descendants,
+            ranking=request.ranking,
+            exclude_chunk_ids=set(request.exclude_chunk_ids),
+        )
+
+    @app.post("/section-chunks")
+    async def section_chunks(request: ChunkSectionRequest):
+        return await app.state.service.section_chunks(
+            document_id=request.document_id,
+            section_id=request.section_id,
+            offset=request.offset,
+            limit=request.limit,
+            include_descendants=request.include_descendants,
+        )
+
+    @app.post("/chunk-sample")
+    async def chunk_sample(request: ChunkSampleRequest):
+        return await app.state.service.chunk_sample(limit=request.limit)
 
     @app.get("/images/{item_id}")
     async def image(item_id: str):

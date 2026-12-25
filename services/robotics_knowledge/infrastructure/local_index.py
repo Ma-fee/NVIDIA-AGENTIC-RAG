@@ -299,6 +299,20 @@ class SqliteIndexCatalog:
             )
         ]
 
+    def random_items(self, limit: int, document_ids: list[str]) -> list[dict[str, Any]]:
+        if limit < 1 or not document_ids:
+            return []
+        placeholders = ",".join("?" for _ in document_ids)
+        return [
+            self._item(row)
+            for row in self.all(
+                f"SELECT id, document_id, kind, text, occurrences, image_key FROM items "
+                f"WHERE kind IN ('text', 'table') AND document_id IN ({placeholders}) "
+                "ORDER BY random() LIMIT ?",
+                (*document_ids, limit),
+            )
+        ]
+
     def delete_stale_items(self, document_id: str, generation: str) -> list[dict[str, Any]]:
         with self.connect() as db:
             rows = [

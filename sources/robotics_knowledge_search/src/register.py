@@ -67,3 +67,7 @@ async def robotics_knowledge_search(config: RoboticsKnowledgeSearchConfig, _buil
         return await client.search(query)
 
     yield FunctionInfo.from_fn(search, description=search.__doc__)
+
+
+# Import the function group from this registered plugin module so NAT discovers both components.
+from .register_agent_tools import robotics_chunk_tools  # noqa: E402,F401

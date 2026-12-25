@@ -175,6 +175,66 @@ def test_end_to_end_concurrency_resume_navigation_and_search(setup):
         assert client.post("/search", json={"query": " ", "section_id": "s1"}).status_code == 422
 
 
+def test_chunk_search_scopes_to_section_and_descendants(setup):
+    doc_id, catalog, objects = setup
+    app = create_app(transport=httpx.MockTransport(FakeAPI()), catalog=catalog, objects=objects)
+    with TestClient(app) as client:
+        assert ingest(client, doc_id)["status"] == "complete"
+        assert client.get("/documents").json()[0]["status"] == "ready"
+        assert [section["id"] for section in client.get(f"/documents/{doc_id}/sections").json()] == ["s1", "s2", "s3"]
+        request = {"query": "motor", "document_id": doc_id, "section_id": "s1"}
+        response = client.post("/chunk-search", json=request)
+        assert response.status_code == 200
+        (chunk,) = response.json()["chunks"]
+        assert chunk["id"] == hashlib.sha256(f"{doc_id}:text:1".encode()).hexdigest()
+        assert chunk["text"] == "motor"
+        assert chunk["pages"] == [1]
+        response = client.post("/chunk-search", json={**request, "include_descendants": False})
+        assert response.status_code == 200 and response.json()["chunks"] == []
+        assert client.post("/chunk-search", json={"query": "motor", "section_id": "s1"}).status_code == 422
+        assert client.post("/chunk-search", json={**request, "section_id": "missing"}).status_code == 404
+
+
+def test_chunk_search_supports_independent_rankers_and_exclusion(setup):
+    doc_id, catalog, objects = setup
+    app = create_app(transport=httpx.MockTransport(FakeAPI()), catalog=catalog, objects=objects)
+    with TestClient(app) as client:
+        assert ingest(client, doc_id)["status"] == "complete"
+        chunk_id = hashlib.sha256(f"{doc_id}:text:1".encode()).hexdigest()
+        bm25 = client.post("/chunk-search", json={"query": "motor", "ranking": "bm25"})
+        assert bm25.status_code == 200, bm25.text
+        assert bm25.json()["ranking"] == "bm25"
+        assert [row["id"] for row in bm25.json()["chunks"]] == [chunk_id]
+        dense = client.post("/chunk-search", json={"query": "motor", "ranking": "dense"})
+        assert dense.status_code == 200, dense.text
+        assert dense.json()["ranking"] == "dense"
+        excluded = client.post(
+            "/chunk-search", json={"query": "motor", "ranking": "hybrid", "exclude_chunk_ids": [chunk_id]}
+        )
+        assert excluded.status_code == 200, excluded.text
+        assert chunk_id not in {row["id"] for row in excluded.json()["chunks"]}
+        assert client.post("/chunk-search", json={"query": "motor", "ranking": "bad"}).status_code == 422
+
+
+def test_section_chunks_reads_toc_scope_in_order_without_search(setup):
+    doc_id, catalog, objects = setup
+    catalog._sections[doc_id].append(Section("s4", 3, None, "More", "s2", [2], []))
+    catalog._chunks[doc_id].append(Chunk("3", "text", "speed", [{"section_id": "s4", "sources": [{"pdf_page": 2}]}]))
+    fake = FakeAPI()
+    app = create_app(transport=httpx.MockTransport(fake), catalog=catalog, objects=objects)
+    with TestClient(app) as client:
+        assert ingest(client, doc_id)["status"] == "complete"
+        calls_after_ingestion = fake.calls
+        request = {"document_id": doc_id, "section_id": "s1", "limit": 1, "include_descendants": True}
+        payload = client.post("/section-chunks", json=request).json()
+        assert payload["total"] == 2 and payload["has_more"] is True
+        assert payload["chunks"][0]["text"] == "motor"
+        payload = client.post("/section-chunks", json={**request, "offset": 1}).json()
+        assert payload["chunks"][0]["text"] == "speed"
+        assert payload["has_more"] is False
+        assert fake.calls == calls_after_ingestion
+
+
 def test_index_identity_and_scoped_search_contract(setup):
     doc_id, catalog, objects = setup
     app = create_app(transport=httpx.MockTransport(FakeAPI()), catalog=catalog, objects=objects)
@@ -231,6 +291,8 @@ def test_missing_key_and_api_errors_do_not_leak(setup, monkeypatch):
         assert not client.get("/health").json()["embedding_configured"]
         assert client.post("/ingestions", json={"document_id": doc_id}).status_code == 503
         assert client.post("/search", json={"query": "motor"}).status_code == 503
+        assert client.post("/chunk-search", json={"query": "motor", "ranking": "bm25"}).status_code == 200
+        assert client.post("/chunk-search", json={"query": "motor", "ranking": "dense"}).status_code == 503
     monkeypatch.setenv("SILICONFLOW_API_KEY", "test-key")
     fake = FakeAPI()
     fake.fail = True
