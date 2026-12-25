@@ -1,0 +1,41 @@
+# Isolated single-question retrieval QA; traces contain retrieved content.
+general:
+  use_uvloop: true
+  telemetry:
+    logging:
+      console:
+        _type: console
+        level: INFO
+
+llms:
+  deepseek_chat:
+    _type: openai
+    model_name: ${DEEPSEEK_MODEL:-deepseek-flash}
+    base_url: https://api.deepseek.com/v1
+    api_key: ${DEEPSEEK_API_KEY}
+    temperature: 0.2
+    max_tokens: 8192
+    max_retries: 2
+    extra_body:
+      thinking:
+        type: disabled
+
+function_groups:
+  robotics_chunk_tools:
+    _type: robotics_chunk_tools
+    retrieval_url: ${ROBOTICS_RETRIEVAL_URL:-http://127.0.0.1:8765}
+    default_top_k: 8
+    section_page_size: 12
+    max_content_chars: 12000
+
+functions:
+  retrieval_qa_agent:
+    _type: retrieval_qa_agent
+    llm: deepseek_chat
+    tool_group: robotics_chunk_tools
+    max_tool_calls: 5
+    max_model_calls: 8
+    timeout_seconds: 120
+
+workflow:
+  _type: retrieval_qa_workflow
