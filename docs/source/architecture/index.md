@@ -10,5 +10,4 @@ Understand how Deep Researcher Agent processes queries, routes between agents, a
 - **[Overview](./overview.md)** — End-to-end system flow with diagrams
 - **[Agents](./agents/index.md)** — Individual agent architectures and internals
 - **[Data Flow](./data-flow.md)** — Request lifecycle, async jobs, SSE streaming
-- **[Evolution Persistence](./evolution-persistence.md)** — Independent schema and explicit migrations
 - **[Deep Research Sandbox](./agents/sandbox.md)** — Provider-neutral sandbox architecture, including Modal and experimental OpenShell behavior
