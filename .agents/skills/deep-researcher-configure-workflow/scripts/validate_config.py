@@ -38,7 +38,14 @@ CHAT_WORKFLOW_TYPE = "chat_deepresearcher_agent"
 DATA_SCIENCE_WORKFLOW_TYPE = "data_science_workflow"
 QA_BUILDER_WORKFLOW_TYPE = "qa_builder_workflow"
 RETRIEVAL_QA_WORKFLOW_TYPE = "retrieval_qa_workflow"
-WORKFLOW_TYPES = {CHAT_WORKFLOW_TYPE, DATA_SCIENCE_WORKFLOW_TYPE, QA_BUILDER_WORKFLOW_TYPE, RETRIEVAL_QA_WORKFLOW_TYPE}
+META_HARNESS_WORKFLOW_TYPE = "meta_harness_workflow"
+WORKFLOW_TYPES = {
+    CHAT_WORKFLOW_TYPE,
+    DATA_SCIENCE_WORKFLOW_TYPE,
+    QA_BUILDER_WORKFLOW_TYPE,
+    RETRIEVAL_QA_WORKFLOW_TYPE,
+    META_HARNESS_WORKFLOW_TYPE,
+}
 FRONT_END_TYPE = "deep_researcher_api"
 LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR"}
 TRACING_TYPES = {"langsmith", "otelcollector_redaction", "phoenix", "weave"}
@@ -62,6 +69,7 @@ REQUIRED_WORKFLOW_FUNCTIONS = {
     DATA_SCIENCE_WORKFLOW_TYPE: ("data_science_agent",),
     QA_BUILDER_WORKFLOW_TYPE: ("qa_builder_agent",),
     RETRIEVAL_QA_WORKFLOW_TYPE: ("retrieval_qa_agent",),
+    META_HARNESS_WORKFLOW_TYPE: ("meta_harness",),
 }
 
 ENV_REF = re.compile(r"\$\{([A-Z0-9_]+)(?::-[^}]*)?\}")

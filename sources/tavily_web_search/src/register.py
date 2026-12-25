@@ -18,7 +18,9 @@ import html
 import logging
 import os
 import re
+from urllib.parse import urlsplit
 
+from langchain_tavily import TavilyExtract
 from pydantic import Field
 from pydantic import SecretStr
 
@@ -57,6 +59,32 @@ def _render_answer(answer: object) -> str:
     return f"<Answer>\n{html.escape(answer_text, quote=True)}\n</Answer>"
 
 
+def _public_https_url(value: str) -> bool:
+    """Accept public-looking HTTPS DNS URLs only for page extraction."""
+    try:
+        parsed = urlsplit(value)
+        host = parsed.hostname or ""
+        return (
+            parsed.scheme == "https"
+            and not parsed.username
+            and not parsed.password
+            and parsed.port in (None, 443)
+            and bool(re.fullmatch(r"[a-z0-9][a-z0-9.-]*\.[a-z]{2,63}", host))
+            and not host.endswith((".localhost", ".local", ".internal", ".lan", ".test", ".onion"))
+        )
+    except ValueError:
+        return False
+
+
+class TavilyWebContentsToolConfig(FunctionBaseConfig, name="tavily_web_contents"):
+    """Extract clean Markdown content from public HTTPS URLs using Tavily."""
+
+    api_key: SecretStr | None = Field(default=None, description="The Tavily API key")
+    max_retries: int = Field(default=2, ge=1, le=5)
+    extract_depth: str = Field(default="advanced", pattern=r"^(basic|advanced)$")
+    max_content_length: int = Field(default=12000, ge=100, le=100000)
+
+
 class TavilyWebSearchToolConfig(FunctionBaseConfig, name="tavily_web_search"):
     """
     Tool that retrieves relevant contexts from web search (using Tavily) for the given question.
@@ -73,6 +101,53 @@ class TavilyWebSearchToolConfig(FunctionBaseConfig, name="tavily_web_search"):
         description="Max characters per result content. If set, truncates each result to reduce token usage.",
     )
     api_base_url: str | None = Field(default=None, description="API base URL to use for Tavily Client constructor")
+
+
+@register_function(config_type=TavilyWebContentsToolConfig)
+async def tavily_web_contents(tool_config: TavilyWebContentsToolConfig, builder: Builder):
+    """Extract public page bodies after the URL was returned by Tavily search."""
+    if not os.environ.get("TAVILY_API_KEY") and tool_config.api_key:
+        os.environ["TAVILY_API_KEY"] = tool_config.api_key.get_secret_value()
+    if not os.environ.get("TAVILY_API_KEY"):
+
+        async def _stub(urls: list[str]) -> str:
+            return "Error: Tavily contents is unavailable because TAVILY_API_KEY is not set."
+
+        yield FunctionInfo.from_fn(_stub, description="Tavily page contents (unavailable: missing API key).")
+        return
+    extractor = TavilyExtract(format="markdown", extract_depth=tool_config.extract_depth)
+
+    async def _contents(urls: list[str]) -> str:
+        """Extract clean Markdown from up to ten public URLs returned by a search."""
+        if (
+            not isinstance(urls, list)
+            or not 1 <= len(urls) <= 10
+            or any(not isinstance(url, str) or not _public_https_url(url) for url in urls)
+        ):
+            return "Error: urls must contain one to ten public HTTPS URLs."
+        for attempt in range(tool_config.max_retries):
+            try:
+                result = await extractor.ainvoke({"urls": urls})
+                pages = result.get("results") if isinstance(result, dict) else None
+                if not isinstance(pages, list):
+                    raise ValueError("Tavily Extract returned no results")
+                documents = []
+                for page in pages:
+                    if not isinstance(page, dict):
+                        continue
+                    url = page.get("url")
+                    body = page.get("raw_content")
+                    if not isinstance(url, str) or not isinstance(body, str) or not body.strip():
+                        continue
+                    documents.append(_render_document(url, "", body[: tool_config.max_content_length]))
+                return "\n\n---\n\n".join(documents) or "Error: Tavily Extract returned no readable pages."
+            except Exception as exc:  # noqa: BLE001 - provider errors become tool text
+                if attempt + 1 == tool_config.max_retries:
+                    return f"Error: Tavily Extract failed ({type(exc).__name__})."
+                await asyncio.sleep(2**attempt)
+        return "Error: Tavily Extract failed."
+
+    yield FunctionInfo.from_fn(_contents, description=_contents.__doc__)
 
 
 @register_function(config_type=TavilyWebSearchToolConfig)

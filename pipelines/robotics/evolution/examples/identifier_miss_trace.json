@@ -1,0 +1,37 @@
+{
+  "_spdx": "Apache-2.0",
+  "status": "insufficient_evidence",
+  "question": "Which table entry matches the invented identifier SYN-42-A?",
+  "answer": "No matching entry was returned.",
+  "citations": [],
+  "termination_reason": "submitted",
+  "observed_chunk_ids": ["synthetic-neighbor"],
+  "model_calls": 2,
+  "tool_calls": 1,
+  "elapsed_seconds": 0.1,
+  "trace": [
+    {
+      "type": "model",
+      "content": "",
+      "tool_calls": [
+        {"name": "robotics_chunk_tools__search_chunks_hybrid", "args": {"query": "SYN-42-A"}, "id": "synthetic-call"}
+      ],
+      "usage": null
+    },
+    {
+      "type": "tool",
+      "name": "robotics_chunk_tools__search_chunks_hybrid",
+      "args": {"query": "SYN-42-A"},
+      "call_id": "synthetic-call",
+      "status": "returned",
+      "output": "{\"chunks\":[{\"id\":\"synthetic-neighbor\",\"kind\":\"table\",\"text\":\"SYN-42-B: synthetic row\"}]}",
+      "elapsed_seconds": 0.02
+    },
+    {
+      "type": "model",
+      "content": "{\"status\":\"insufficient_evidence\",\"answer\":\"No matching entry was returned.\",\"citations\":[]}",
+      "tool_calls": [],
+      "usage": null
+    }
+  ]
+}

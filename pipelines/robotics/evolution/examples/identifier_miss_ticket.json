@@ -1,0 +1,9 @@
+{
+  "case_id": "identifier-miss",
+  "public_symptom": "In a synthetic challenge a short alphanumeric identifier is present in a table row, but hybrid search returns a row with a near-neighbor identifier instead.",
+  "public_context": [
+    "The existing text retrieval mixes lexical and dense ranking and can already index table rows.",
+    "A citation must point to evidence that was actually returned; tables are exposed as chunks."
+  ],
+  "research_question": "Which techniques with documented implementations improve exact identifier retrieval against near-neighbor codes in technical tables? Compare the mechanisms, index and normalization requirements, and plausible failure cases rather than just recommending hybrid search."
+}

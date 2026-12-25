@@ -1,0 +1,45 @@
+# Meta Harness workflow: one controlled evolution step per invocation.
+general:
+  use_uvloop: true
+  telemetry:
+    logging:
+      console:
+        _type: console
+        level: INFO
+
+llms:
+  deepseek_chat:
+    _type: openai
+    model_name: ${DEEPSEEK_MODEL:-deepseek-flash}
+    base_url: https://api.deepseek.com/v1
+    api_key: ${DEEPSEEK_API_KEY}
+    temperature: 0.2
+    max_tokens: 8192
+    max_retries: 2
+    extra_body:
+      thinking:
+        type: disabled
+
+functions:
+  meta_web_search:
+    _type: tavily_web_search
+    max_results: 5
+    advanced_search: true
+    include_answer: "false"
+    max_content_length: 600
+
+  meta_web_contents:
+    _type: tavily_web_contents
+    max_content_length: 12000
+    extract_depth: advanced
+
+  meta_harness:
+    _type: meta_harness
+    llm: deepseek_chat
+    web_search: meta_web_search
+    web_contents: meta_web_contents
+    web_provider: tavily
+
+workflow:
+  _type: meta_harness_workflow
+  agent: meta_harness
