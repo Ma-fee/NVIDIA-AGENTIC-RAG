@@ -1,3 +1,3 @@
 """Compatibility import path for NAT Meta Harness target adapters."""
 
-from deep_researcher_agent.agents.meta_harness.target import *  # noqa: F403
+from robotics_meta_harness.meta_harness.targets.workspace import *  # noqa: F403

@@ -8,7 +8,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from langchain.agents import create_agent
 from langchain_core.messages import HumanMessage
 from langchain_core.tools import tool
 from pydantic import Field
@@ -21,6 +20,8 @@ from nat.builder.function_info import FunctionInfo
 from nat.cli.register_workflow import register_function
 from nat.data_models.component_ref import LLMRef
 from nat.data_models.function import FunctionBaseConfig
+from robotics_meta_harness.harness.assembly import compile_tool_agent
+from robotics_meta_harness.harness.assembly import tool_agent_components
 
 from .chunks import ChunkSearchClient
 from .runtime import new_session
@@ -128,12 +129,8 @@ async def qa_builder_agent(config: QABuilderAgentConfig, builder: Builder):
         load_prompt(AGENT_DIR / "prompts", "agent"),
         tools=[{"name": item.name, "description": item.description} for item in tools],
     )
-    graph = create_agent(
-        model=llm,
-        tools=tools,
-        system_prompt=prompt,
-        name="qa_builder_agent",
-    )
+    harness_components = tool_agent_components(model=llm, prompt=prompt, tools=tools)
+    graph = compile_tool_agent(harness_components, name="qa_builder_agent")
 
     async def _run(request: object) -> str:
         query = request if isinstance(request, str) else str(request)

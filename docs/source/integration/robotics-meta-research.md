@@ -5,13 +5,15 @@ SPDX-License-Identifier: Apache-2.0
 
 # Robotics Meta Harness workflow
 
-The robotics Harness Evolution System is implemented as NAT components under
-`src/deep_researcher_agent/agents/meta_harness/` and runs with the repository's local `uv` environment.
+The robotics Meta Harness and the retrieval QA agent it evolves live in the independent package under
+`src/robotics_meta_harness/`. The original `src/deep_researcher_agent/` package remains the host application and supplies
+shared runtime integrations such as NAT, Relay, and prompt utilities.
 `pipelines/robotics/evolution/` provides compatibility imports for the earlier workbench package. The NAT entry point is
 `meta_harness_workflow`, configured in `configs/config_cli_meta_harness.yml`.
 
 The design keeps a small number of runtime components while preserving the Meta roles as separate modes and
-permission boundaries:
+permission boundaries. The target Retrieval QA agent is colocated under `target_agent/retrieval_qa/`, so the Harness can
+inspect and evaluate it without adding files to the original host package:
 
 | Capability layer | Responsibilities | Runtime implementation |
 | --- | --- | --- |

@@ -16,7 +16,11 @@ pipelines/robotics/
   curation/      Curator-based cleaning, deduplication and chunking
   storage/       S3/PostgreSQL sync, inventory audits and local cleanup
   retrieval/     Read-only retrieval evaluation and index audits
-  evolution/     Compatibility entry points for the NAT Meta Harness components in src/
+  evolution/     Compatibility entry points for src/robotics_meta_harness/meta_harness/
+
+src/robotics_meta_harness/
+  meta_harness/  NAT Controller, specialist agents, runtime and memory
+  target_agent/  Retrieval QA agent evolved and evaluated by the Harness
 ```
 
 Command names identify an action and its target: `sync_library` writes corpus

@@ -1,6 +1,6 @@
 """Compatibility entry point for the NAT Meta Harness CLI."""
 
-from deep_researcher_agent.agents.meta_harness import cli as _cli
+from robotics_meta_harness.meta_harness import cli as _cli
 
 main = _cli.main
 providers = _cli.providers
