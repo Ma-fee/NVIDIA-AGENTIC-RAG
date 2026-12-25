@@ -11,4 +11,5 @@ Connect Deep Researcher Agent to external systems and services.
 - **[REST API](./rest-api.md)** — Async jobs API endpoints, SSE events, request/response models
 - **[MCP Server](./mcp-server.md)** — Expose Deep Researcher Agent through a standalone, stateless, no-authentication MCP server
 - **[Experimental local robotics retrieval](./robotics-local-retrieval.md)** — Standalone local-only Chroma retrieval over curated robotics documents
+- **[Robotics QA builder](./robotics-qa-builder.md)** — Multi-turn QA candidate generation through the controlled chunk retrieval service
 - **[NeMo Relay observability](../deployment/observability.md)** — Inspect Deep Researcher Agent agents with developer logs, ATOF, Phoenix OTEL, redaction, and cost data

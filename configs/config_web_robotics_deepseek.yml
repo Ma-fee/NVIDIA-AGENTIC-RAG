@@ -34,14 +34,22 @@ llms:
       thinking:
         type: disabled
 
+function_groups:
+  robotics_chunk_tools:
+    _type: robotics_chunk_tools
+    retrieval_url: ${ROBOTICS_RETRIEVAL_URL:-http://127.0.0.1:8765}
+    default_top_k: 8
+    section_page_size: 12
+    max_content_chars: 12000
+
 functions:
   data_sources:
     _type: data_source_registry
     sources:
       - id: robotics_library
         name: "Robotics Library"
-        description: "Search robot manuals for cited excerpts, tables, and images."
-        tools: [robotics_knowledge_search]
+        description: "Search robot manuals for cited evidence using ranked chunks and TOC section reads."
+        tools: [robotics_knowledge_search, robotics_chunk_tools]
 
   robotics_knowledge_search:
     _type: robotics_knowledge_search

@@ -36,7 +36,8 @@ except ImportError:  # pragma: no cover
 
 CHAT_WORKFLOW_TYPE = "chat_deepresearcher_agent"
 DATA_SCIENCE_WORKFLOW_TYPE = "data_science_workflow"
-WORKFLOW_TYPES = {CHAT_WORKFLOW_TYPE, DATA_SCIENCE_WORKFLOW_TYPE}
+QA_BUILDER_WORKFLOW_TYPE = "qa_builder_workflow"
+WORKFLOW_TYPES = {CHAT_WORKFLOW_TYPE, DATA_SCIENCE_WORKFLOW_TYPE, QA_BUILDER_WORKFLOW_TYPE}
 FRONT_END_TYPE = "deep_researcher_api"
 LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR"}
 TRACING_TYPES = {"langsmith", "otelcollector_redaction", "phoenix", "weave"}
@@ -58,6 +59,7 @@ LLM_REF_FIELDS = (
 REQUIRED_WORKFLOW_FUNCTIONS = {
     CHAT_WORKFLOW_TYPE: ("intent_classifier", "shallow_research_agent", "deep_research_agent"),
     DATA_SCIENCE_WORKFLOW_TYPE: ("data_science_agent",),
+    QA_BUILDER_WORKFLOW_TYPE: ("qa_builder_agent",),
 }
 
 ENV_REF = re.compile(r"\$\{([A-Z0-9_]+)(?::-[^}]*)?\}")

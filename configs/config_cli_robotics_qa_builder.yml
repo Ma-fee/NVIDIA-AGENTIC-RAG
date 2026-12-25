@@ -1,0 +1,36 @@
+# Local QA dataset builder. The agent can access only the structured chunk endpoints.
+general:
+  use_uvloop: true
+  telemetry:
+    logging:
+      console:
+        _type: console
+        level: INFO
+
+llms:
+  deepseek_chat:
+    _type: openai
+    model_name: ${DEEPSEEK_MODEL:-deepseek-flash}
+    base_url: https://api.deepseek.com/v1
+    api_key: ${DEEPSEEK_API_KEY}
+    temperature: 0.2
+    max_tokens: 8192
+    max_retries: 2
+    extra_body:
+      thinking:
+        type: disabled
+
+functions:
+  qa_builder_agent:
+    _type: qa_builder_agent
+    llm: deepseek_chat
+    retrieval_url: ${ROBOTICS_RETRIEVAL_URL:-http://127.0.0.1:8765}
+    output_directory: ${ROBOTICS_QA_OUTPUT_DIR:-/home/mafee/data/robotics_library/evaluation/qa-builder-pending}
+    max_candidates: ${ROBOTICS_QA_MAX_CANDIDATES:-10}
+    recursion_limit: 80
+    search_top_k: 8
+    timeout_seconds: 30
+    max_content_chars: 12000
+
+workflow:
+  _type: qa_builder_workflow
