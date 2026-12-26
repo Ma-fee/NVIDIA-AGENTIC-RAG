@@ -11,8 +11,6 @@ from typing import Any
 
 import httpx
 
-from .runtime import get_session
-
 
 class ChunkSearchClient:
     """Call only the retrieval service's curated chunk endpoints."""
@@ -147,7 +145,6 @@ class ChunkSearchClient:
                 },
             )
             chunks = self._clean_chunks(payload, self.max_content_chars)
-            get_session().record_chunks(chunks)
             return json.dumps(
                 {"operation": "search", "query": query, "ranking": ranking, "chunks": chunks},
                 ensure_ascii=False,
@@ -175,7 +172,6 @@ class ChunkSearchClient:
                 },
             )
             chunks = self._clean_chunks(payload, self.max_content_chars)
-            get_session().record_chunks(chunks)
             return json.dumps(
                 {
                     "operation": "read_section",

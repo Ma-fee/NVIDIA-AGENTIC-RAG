@@ -6,40 +6,32 @@
 from __future__ import annotations
 
 import json
+import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 
-from langchain_core.messages import HumanMessage
 from langchain_core.tools import tool
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from pydantic import Field
 
-from deep_researcher_agent.common import load_prompt
-from deep_researcher_agent.common import render_prompt_template
 from nat.builder.builder import Builder
 from nat.builder.framework_enum import LLMFrameworkEnum
 from nat.builder.function_info import FunctionInfo
 from nat.cli.register_workflow import register_function
 from nat.data_models.component_ref import LLMRef
 from nat.data_models.function import FunctionBaseConfig
-from robotics_meta_harness.harness.assembly import compile_tool_agent
-from robotics_meta_harness.harness.assembly import tool_agent_components
+from robotics_meta_harness.common.prompts import load_prompt
+from robotics_meta_harness.common.prompts import render_prompt_template
+from robotics_meta_harness.harness.contracts import HarnessComponents
+from robotics_meta_harness.harness.contracts import StaticToolRegistry
+from robotics_meta_harness.harness.contracts import ToolExecutionEnvironment
 
+from .artifacts import output_directory
 from .chunks import ChunkSearchClient
-from .runtime import new_session
-from .runtime import reset_session
-from .runtime import set_session
+from .runner import QABuilderRunner
 
 DEFAULT_RETRIEVAL_URL = "http://127.0.0.1:8765"
 AGENT_DIR = Path(__file__).parent
-
-
-def _parse_samples(content: str) -> list[dict[str, object]]:
-    try:
-        payload = json.loads(content)
-    except json.JSONDecodeError:
-        return []
-    if not isinstance(payload, dict) or not isinstance(payload.get("samples"), list):
-        return []
-    return [sample for sample in payload["samples"] if isinstance(sample, dict)]
 
 
 class QABuilderAgentConfig(FunctionBaseConfig, name="qa_builder_agent"):
@@ -53,6 +45,10 @@ class QABuilderAgentConfig(FunctionBaseConfig, name="qa_builder_agent"):
     search_top_k: int = Field(default=8, ge=1, le=50)
     timeout_seconds: float = Field(default=30.0, gt=0)
     max_content_chars: int = Field(default=12000, ge=100)
+    checkpoint_path: str | None = Field(
+        default=None,
+        description="Optional private SQLite path for LangGraph checkpoints; disabled unless explicitly configured",
+    )
 
 
 class QABuilderWorkflowConfig(FunctionBaseConfig, name="qa_builder_workflow"):
@@ -129,35 +125,64 @@ async def qa_builder_agent(config: QABuilderAgentConfig, builder: Builder):
         load_prompt(AGENT_DIR / "prompts", "agent"),
         tools=[{"name": item.name, "description": item.description} for item in tools],
     )
-    harness_components = tool_agent_components(model=llm, prompt=prompt, tools=tools)
-    graph = compile_tool_agent(harness_components, name="qa_builder_agent")
+    components = HarnessComponents.defaults(model=llm, prompt=prompt, tools=tools)
+    components = HarnessComponents(
+        **{
+            **components.__dict__,
+            "tool_registry": StaticToolRegistry(
+                tuple(tools), budgeted_names=frozenset(), classes={item.name: "tool" for item in tools}
+            ),
+            "execution_environment": ToolExecutionEnvironment({item.name: item for item in tools}),
+        }
+    )
+
+    @asynccontextmanager
+    async def checkpoint_scope():
+        if config.checkpoint_path is None:
+            yield None
+            return
+        checkpoint_path = Path(config.checkpoint_path).expanduser().resolve(strict=False)
+        checkpoint_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if checkpoint_path.exists() and checkpoint_path.is_symlink():
+            raise ValueError("checkpoint path cannot be a symlink")
+        async with AsyncSqliteSaver.from_conn_string(str(checkpoint_path)) as saver:
+            if checkpoint_path.exists():
+                os.chmod(checkpoint_path, 0o600)
+            yield saver
 
     async def _run(request: object) -> str:
         query = request if isinstance(request, str) else str(request)
-        session = new_session(config.output_directory, config.max_candidates)
-        token = set_session(session)
-        try:
-            result = await graph.ainvoke(
-                {"messages": [HumanMessage(content=query)]},
-                config={"recursion_limit": config.recursion_limit},
+        session_id = None
+        if isinstance(request, str) and request.lstrip().startswith("{"):
+            try:
+                payload = json.loads(request)
+            except json.JSONDecodeError:
+                payload = None
+            if isinstance(payload, dict) and "question" in payload:
+                query = payload["question"]
+                session_id = payload.get("session_id")
+                if session_id is not None and (
+                    not isinstance(session_id, str) or not session_id or len(session_id) > 128
+                ):
+                    return json.dumps({"status": "error", "termination_reason": "invalid_session_id"})
+        if config.checkpoint_path is not None and session_id is None:
+            return json.dumps({"status": "error", "termination_reason": "session_id_required"})
+        directory = output_directory(config.output_directory, session_id)
+        async with checkpoint_scope() as checkpointer:
+            runner = QABuilderRunner(
+                llm,
+                tools,
+                prompt,
+                components=components,
+                max_candidates=config.max_candidates,
+                output_directory=directory,
+                max_tool_calls=config.max_candidates,
+                max_model_calls=config.recursion_limit,
+                timeout_seconds=config.timeout_seconds,
+                checkpointer=checkpointer,
             )
-            messages = result.get("messages", [])
-            content = messages[-1].content if messages else ""
-            if not isinstance(content, str):
-                content = str(content)
-            samples = _parse_samples(content)
-            for sample in samples[: config.max_candidates]:
-                try:
-                    session.emit(
-                        sample["question"],
-                        sample["answer"],
-                        sample["evidence_chunk_ids"],
-                    )
-                except (KeyError, TypeError, ValueError):
-                    continue
-            return f"Generated candidates: {len(session.questions)}"
-        finally:
-            reset_session(token)
+            result = await runner.run(query, session_id=session_id)
+        return f"Generated candidates: {result['generated_candidates']}"
 
     yield FunctionInfo.from_fn(
         _run,

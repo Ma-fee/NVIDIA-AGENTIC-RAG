@@ -31,6 +31,8 @@ functions:
     search_top_k: 8
     timeout_seconds: 30
     max_content_chars: 12000
+    # Optional LangGraph conversation persistence. Set this to a private SQLite path to enable it.
+    # checkpoint_path: ${ROBOTICS_QA_CHECKPOINT_PATH}
 
 workflow:
   _type: qa_builder_workflow

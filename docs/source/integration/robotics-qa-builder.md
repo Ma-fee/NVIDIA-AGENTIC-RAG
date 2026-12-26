@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # Robotics QA builder agent
 
-The QA builder is a source resident NAT agent under `src/deep_researcher_agent/agents/qa_builder/`.
+The QA builder is a source resident NAT agent under `src/robotics_meta_harness/target_agent/qa_builder/`.
 It creates pending review question candidates by interacting with the local chunk retrieval service.
 
 The agent has no filesystem, PDF, MinerU, PostgreSQL, or object storage tool. Its only evidence tools are:
@@ -42,3 +42,15 @@ nat run --config_file configs/config_cli_robotics_qa_builder.yml \
 
 The output is always marked `pending_review`. Review the generated topics and qrels before importing them
 into `robotics_evaluation` or sending any question to the Agent for a blind run.
+
+## Resumable sessions
+
+LangGraph checkpointing is disabled by default. Set `checkpoint_path` in the `qa_builder_agent` config to a
+private SQLite file to enable it. With checkpointing enabled, submit JSON input with a stable `session_id`:
+
+```json
+{"question":"Continue exploring the robotics manual and create more QA candidates.","session_id":"manual-review-01"}
+```
+
+Requests with the same session ID resume the same LangGraph thread and its observed chunk evidence. Candidate
+dataset files are stored under a session-specific subdirectory of `output_directory`.

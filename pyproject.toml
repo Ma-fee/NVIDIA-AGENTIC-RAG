@@ -25,7 +25,7 @@ package-dir = {"" = "src"}
 "deep_researcher_agent.agents.clarifier" = ["prompts/*.j2"]
 "deep_researcher_agent.agents.data_science" = ["prompts/*.j2"]
 "deep_researcher_agent.agents.deep_researcher" = ["prompts/*.j2", "skills/**/*"]
-"deep_researcher_agent.agents.qa_builder" = ["prompts/*.j2"]
+"robotics_meta_harness.target_agent.qa_builder" = ["prompts/*.j2"]
 "robotics_meta_harness.target_agent.retrieval_qa" = ["prompts/*.j2", "skills/*/*.md"]
 "robotics_meta_harness.meta_harness" = ["prompts/*.j2"]
 "deep_researcher_agent.agents.report_rewriter" = ["prompts/*.j2"]
@@ -127,7 +127,7 @@ deep_researcher_deep_researcher = "deep_researcher_agent.agents.deep_researcher.
 deep_researcher_fastapi_extensions = "deep_researcher_agent.fastapi_extensions.register"
 deep_researcher_clarifier = "deep_researcher_agent.agents.clarifier.register"
 deep_researcher_data_science = "deep_researcher_agent.agents.data_science.register"
-deep_researcher_qa_builder = "deep_researcher_agent.agents.qa_builder.register"
+robotics_qa_builder = "robotics_meta_harness.target_agent.qa_builder.register"
 robotics_retrieval_qa = "robotics_meta_harness.target_agent.retrieval_qa.register"
 robotics_meta_harness = "robotics_meta_harness.meta_harness.register"
 deep_researcher_data_source_registry = "deep_researcher_agent.common.data_source_registry"
