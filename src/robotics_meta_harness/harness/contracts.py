@@ -48,11 +48,21 @@ class SkillRegistry(Protocol):
 
 
 class ToolRegistry(Protocol):
-    """Expose the bounded tools available to an invocation."""
+    """Expose registered tools and generic execution classes for an invocation."""
 
     def tools(self) -> list[Any]: ...
 
-    def evidence_tool_names(self) -> frozenset[str]: ...
+    def tool_class(self, name: str) -> str: ...
+
+    def counts_toward_budget(self, name: str) -> bool: ...
+
+
+class ToolResultProcessor(Protocol):
+    """Interpret tool results and validate final model output for a target domain."""
+
+    def process(self, name: str, output: str, state: dict[str, Any]) -> str | None: ...
+
+    def parse_answer(self, content: Any, state: dict[str, Any]) -> dict[str, Any] | str: ...
 
 
 class ExecutionEnvironment(Protocol):
@@ -96,7 +106,7 @@ class SessionState(Protocol):
 class FeedbackValidator(Protocol):
     """Validate a model answer against evidence observed in this invocation."""
 
-    def validate(self, answer: Any, observed_chunk_ids: set[str]) -> str | None: ...
+    def validate(self, answer: Any, state: dict[str, Any]) -> str | None: ...
 
 
 class ApprovalPolicy(Protocol):
@@ -176,16 +186,20 @@ class StaticSkillRegistry:
 
 @dataclass(frozen=True)
 class StaticToolRegistry:
-    """Immutable allowlist built by the NAT host from a configured tool group."""
+    """Immutable allowlist and classifications supplied by the host."""
 
     registered_tools: tuple[Any, ...]
-    evidence_names: frozenset[str]
+    classes: dict[str, str] = field(default_factory=dict)
+    budgeted_names: frozenset[str] | None = None
 
     def tools(self) -> list[Any]:
         return list(self.registered_tools)
 
-    def evidence_tool_names(self) -> frozenset[str]:
-        return self.evidence_names
+    def tool_class(self, name: str) -> str:
+        return self.classes.get(name, "tool")
+
+    def counts_toward_budget(self, name: str) -> bool:
+        return name in self.budgeted_names if self.budgeted_names is not None else True
 
 
 @dataclass(frozen=True)
@@ -198,9 +212,12 @@ class ToolExecutionEnvironment:
         if name not in self.registered_tools:
             raise ValueError("tool is not registered")
         output = await self.registered_tools[name].ainvoke(arguments)
-        if not isinstance(output, str):
-            raise ValueError("tool output must be text")
-        return output
+        if isinstance(output, str):
+            return output
+        content = getattr(output, "content", None)
+        if isinstance(content, str):
+            return content
+        raise ValueError("tool output must be text")
 
 
 @dataclass(frozen=True)
@@ -245,12 +262,26 @@ class NoopOrchestrationHook:
 
 
 @dataclass(frozen=True)
-class DefaultFeedbackValidator:
-    """Validate citation shape and observed evidence membership."""
+class DefaultToolResultProcessor:
+    """Generic result processor that accepts text and structured JSON model output."""
 
-    def validate(self, answer: Any, observed_chunk_ids: set[str]) -> str | None:
-        if any(chunk_id not in observed_chunk_ids for chunk_id in answer.citations):
-            return "unobserved_citation"
+    def process(self, name: str, output: str, state: dict[str, Any]) -> str | None:
+        return None
+
+    def parse_answer(self, content: Any, state: dict[str, Any]) -> dict[str, Any] | str:
+        import json
+
+        try:
+            value = json.loads(content)
+        except (TypeError, ValueError):
+            return "invalid_answer"
+        return value if isinstance(value, dict) else "invalid_answer"
+
+
+class DefaultFeedbackValidator:
+    """Accept structurally parsed output; targets inject domain-specific validation."""
+
+    def validate(self, answer: Any, state: dict[str, Any]) -> str | None:
         return None
 
 
@@ -304,16 +335,15 @@ class HarnessComponents:
     approval_policy: ApprovalPolicy
     observer: Observer
     evaluator: CandidateEvaluator
-    stop_condition: StopCondition = BoundedStopCondition()
+    stop_condition: StopCondition = field(default_factory=BoundedStopCondition)
     subagent_router: SubagentRouter | None = None
     hooks: tuple[OrchestrationHook, ...] = ()
     middleware: tuple[Any, ...] = ()
+    tool_result_processor: ToolResultProcessor = field(default_factory=DefaultToolResultProcessor)
 
     @classmethod
-    def defaults(
-        cls, *, model: ModelClient, prompt: str, tools: list[Any], evidence_tool_names: set[str]
-    ) -> HarnessComponents:
-        registry = StaticToolRegistry(tuple(tools), frozenset(evidence_tool_names))
+    def defaults(cls, *, model: ModelClient, prompt: str, tools: list[Any]) -> HarnessComponents:
+        registry = StaticToolRegistry(tuple(tools))
         indexed = {item.name: item for item in tools}
         return cls(
             model=model,
