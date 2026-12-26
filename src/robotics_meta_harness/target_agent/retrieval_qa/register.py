@@ -15,9 +15,6 @@ from langchain_core.tools import tool
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from pydantic import Field
 
-from deep_researcher_agent.common import load_prompt
-from deep_researcher_agent.common import render_prompt_template
-from deep_researcher_agent.relay import agent_scope
 from nat.builder.builder import Builder
 from nat.builder.framework_enum import LLMFrameworkEnum
 from nat.builder.function_info import FunctionInfo
@@ -25,6 +22,8 @@ from nat.cli.register_workflow import register_function
 from nat.data_models.component_ref import FunctionGroupRef
 from nat.data_models.component_ref import LLMRef
 from nat.data_models.function import FunctionBaseConfig
+from robotics_meta_harness.common import load_prompt
+from robotics_meta_harness.common import render_prompt_template
 from robotics_meta_harness.harness import AuditHook
 from robotics_meta_harness.harness import AuditMiddleware
 from robotics_meta_harness.harness.contracts import EVOLUTION_PLACEHOLDER
@@ -37,6 +36,8 @@ from robotics_meta_harness.harness.contracts import NoopOrchestrationHook
 from robotics_meta_harness.harness.contracts import PromptContext
 from robotics_meta_harness.harness.contracts import StaticToolRegistry
 from robotics_meta_harness.harness.contracts import ToolExecutionEnvironment
+from robotics_meta_harness.relay import agent_scope
+from robotics_meta_harness.target_agent.retrieval_qa.runner import RetrievalResultProcessor
 
 from .runner import RetrievalQARunner
 from .runtime import build_graph_runtime
@@ -129,12 +130,16 @@ async def retrieval_qa_agent(config: RetrievalQAConfig, builder: Builder):
             return render_prompt_template(context_template, question=question)
 
     observer = RelayScopeObserver()
-    components = HarnessComponents.defaults(model=model, prompt=prompt, tools=tools, evidence_tool_names=evidence_tools)
+    components = HarnessComponents.defaults(model=model, prompt=prompt, tools=tools)
     audit_middleware = AuditMiddleware(sink=observer.audit, agent="robotics_retrieval_qa")
     components = HarnessComponents(
         model=components.model,
         prompt_context=PromptContext(prompt, context_builder),
-        tool_registry=StaticToolRegistry(tuple(tools), frozenset(evidence_tools)),
+        tool_registry=StaticToolRegistry(
+            tuple(tools),
+            classes={item.name: ("special" if item.name == "load_skill" else "tool") for item in tools},
+            budgeted_names=frozenset(item.name for item in tools if item.name != "load_skill"),
+        ),
         skill_registry=skill_registry,
         execution_environment=ToolExecutionEnvironment({item.name: item for item in tools}),
         session_state_factory=InMemorySessionState,
@@ -146,6 +151,7 @@ async def retrieval_qa_agent(config: RetrievalQAConfig, builder: Builder):
         subagent_router=components.subagent_router,
         hooks=(NoopOrchestrationHook(), AuditHook(audit_middleware)),
         middleware=(audit_middleware,),
+        tool_result_processor=RetrievalResultProcessor(evidence_tools),
     )
     runtime = build_graph_runtime()
 

@@ -8,6 +8,7 @@ from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.tools import tool
 
+from robotics_meta_harness.harness.agent_loop import AgentLoop
 from robotics_meta_harness.harness.contracts import BoundedStopCondition
 from robotics_meta_harness.harness.contracts import EmptySkillRegistry
 from robotics_meta_harness.harness.contracts import HarnessComponents
@@ -17,6 +18,7 @@ from robotics_meta_harness.harness.contracts import StaticSkillRegistry
 from robotics_meta_harness.harness.contracts import StaticToolRegistry
 from robotics_meta_harness.harness.contracts import ToolExecutionEnvironment
 from robotics_meta_harness.target_agent.retrieval_qa.runner import RetrievalQARunner
+from robotics_meta_harness.target_agent.retrieval_qa.runner import RetrievalResultProcessor
 from robotics_meta_harness.target_agent.retrieval_qa.runtime import DeepAgentsRuntime
 from robotics_meta_harness.target_agent.retrieval_qa.runtime import LangGraphRuntime
 from robotics_meta_harness.target_agent.retrieval_qa.runtime import build_graph_runtime
@@ -92,7 +94,7 @@ def components(
     model, *, prompt="system", observer=None, policy=None, stop=None, hooks=(), state_sink=None, with_skill=False
 ):
     tools = [retrieve, load_skill] if with_skill else [retrieve]
-    defaults = HarnessComponents.defaults(model=model, prompt=prompt, tools=tools, evidence_tool_names={"retrieve"})
+    defaults = HarnessComponents.defaults(model=model, prompt=prompt, tools=tools)
     observed_states = []
 
     def make_state():
@@ -105,7 +107,9 @@ def components(
     return HarnessComponents(
         model=model,
         prompt_context=PromptContext(prompt, lambda question: f"context:{question}"),
-        tool_registry=StaticToolRegistry(tuple(tools), frozenset({"retrieve"})),
+        tool_registry=StaticToolRegistry(
+            tuple(tools), classes={item.name: ("special" if item.name == "load_skill" else "tool") for item in tools}
+        ),
         skill_registry=(
             StaticSkillRegistry({"retrieval_policy": "Prefer direct evidence reads."})
             if with_skill
@@ -114,6 +118,7 @@ def components(
         execution_environment=ToolExecutionEnvironment({item.name: item for item in tools}),
         session_state_factory=make_state,
         validator=defaults.validator,
+        tool_result_processor=RetrievalResultProcessor({"retrieve"}),
         approval_policy=policy or defaults.approval_policy,
         observer=observer or defaults.observer,
         evaluator=defaults.evaluator,
@@ -143,6 +148,27 @@ def answer():
 
 
 @pytest.mark.asyncio
+async def test_generic_agent_loop_uses_registered_non_retrieval_tools():
+    @tool
+    async def calculator(expression: str) -> str:
+        """Evaluate a bounded expression."""
+        return f"value:{expression}"
+
+    model = FakeModel(
+        [
+            AIMessage(content="", tool_calls=[{"name": "calculator", "args": {"expression": "2+2"}, "id": "calc-1"}]),
+            AIMessage(content=json.dumps({"value": 4, "unit": "count"})),
+        ]
+    )
+    registered = HarnessComponents.defaults(model=model, prompt="Return a JSON object.", tools=[calculator])
+    loop = AgentLoop(model, [calculator], "unused", components=registered)
+    result = await loop.run("calculate")
+    assert result["status"] == "completed"
+    assert result["result"] == {"value": 4, "unit": "count"}
+    assert [event["name"] for event in result["trace"] if event["type"] == "tool"] == ["calculator"]
+
+
+@pytest.mark.asyncio
 async def test_injected_context_execution_hook_state_and_observer_are_connected():
     model = FakeModel([tool_call(), answer()])
     observer = RecordingObserver()
@@ -158,11 +184,13 @@ async def test_injected_context_execution_hook_state_and_observer_are_connected(
 
     assert result["status"] == "answered"
     assert injected.skill_registry.list_skills() == []
-    assert runtime.name == "robotics_retrieval_qa"
+    assert runtime.name == "agent_loop"
     assert set(runtime.graph.nodes) >= {"model", "tools", "stop"}
     assert observed_states[-1].get("model_calls") == 2
     assert observed_states[-1].get("tool_calls") == 1
-    assert observed_states[-1].get("observed_chunk_ids") == ["ref-1"]
+    assert observed_states[-1].get("domain_state")["observed_chunks"] == {
+        "ref-1": {"id": "ref-1", "kind": "text", "text": "evidence for q"}
+    }
     assert [event for event, _ in observer.events] == [
         "model.started",
         "model.completed",
@@ -206,8 +234,8 @@ async def test_skill_loading_does_not_consume_retrieval_tool_budget():
     result = await runner.run("question")
     assert result["status"] == "answered"
     assert result["tool_calls"] == 2
-    assert states[-1].get("retrieval_calls") == 1
-    assert states[-1].get("skill_calls") == 1
+    assert states[-1].get("tool_calls") == 1
+    assert result["skill_calls"] == 1
 
 
 @pytest.mark.asyncio
