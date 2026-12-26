@@ -12,10 +12,6 @@ from pathlib import Path
 
 from pydantic import Field
 
-from deep_researcher_agent.agents.deep_researcher.sandbox import SandboxConfig
-from deep_researcher_agent.agents.deep_researcher.sandbox import create_sandbox_backend
-from deep_researcher_agent.common import load_prompt
-from deep_researcher_agent.common import render_prompt_template
 from nat.builder.builder import Builder
 from nat.builder.framework_enum import LLMFrameworkEnum
 from nat.builder.function_info import FunctionInfo
@@ -24,10 +20,16 @@ from nat.data_models.component_ref import FunctionGroupRef
 from nat.data_models.component_ref import FunctionRef
 from nat.data_models.component_ref import LLMRef
 from nat.data_models.function import FunctionBaseConfig
+from robotics_meta_harness.common import load_prompt
+from robotics_meta_harness.common import render_prompt_template
+from robotics_meta_harness.harness import filesystem_tools
 
 from .agents.builder import build_plan
 from .agents.controller import build_controller_agent
 from .agents.diagnostician import diagnose
+from .configuration import AgentAssemblyConfig
+from .configuration import apply_tool_descriptions
+from .configuration import resolve_configured_tools
 from .contracts import Budget
 from .contracts import CandidatePlan
 from .contracts import CandidateReview
@@ -36,7 +38,8 @@ from .contracts import FailureCase
 from .contracts import ResearchBrief
 from .contracts import ResearchTicket
 from .memory.case_store import StateStore
-from .runtime.capabilities import build_capability_tools
+from .runtime.capabilities.research import research_tools
+from .runtime.capability_factory import build_capability_tools
 from .runtime.experiment import run_diagnostic_experiment
 from .runtime.observer import draft_ticket
 from .runtime.observer import inspect_chunk_result
@@ -60,9 +63,7 @@ class MetaHarnessConfig(FunctionBaseConfig, name="meta_harness"):
     default_budget: Budget = Field(default_factory=lambda: Budget(model_calls=12, web_calls=4, retrieval_calls=12))
     recursion_limit: int = Field(default=100, ge=8, le=300)
     max_input_bytes: int = Field(default=32 * 1024 * 1024, ge=1024, le=64 * 1024 * 1024)
-    sandbox: SandboxConfig | None = Field(
-        default=None, description="Optional existing Modal/OpenShell sandbox configuration; unset disables shell"
-    )
+    agents: dict[str, AgentAssemblyConfig] = Field(default_factory=dict)
 
 
 class MetaHarnessWorkflowConfig(FunctionBaseConfig, name="meta_harness_workflow"):
@@ -118,6 +119,10 @@ async def meta_harness(config: MetaHarnessConfig, builder: Builder):
         approve_candidate_trial=False,
     )
     model = await builder.get_llm(config.llm, wrapper_type=LLMFrameworkEnum.LANGCHAIN)
+    configured_models = {}
+    for name, spec in config.agents.items():
+        if spec.model is not None:
+            configured_models[name] = await builder.get_llm(spec.model, wrapper_type=LLMFrameworkEnum.LANGCHAIN)
     search = await builder.get_function(config.web_search) if config.web_search else None
     contents = await builder.get_function(config.web_contents) if config.web_contents else None
 
@@ -142,7 +147,26 @@ async def meta_harness(config: MetaHarnessConfig, builder: Builder):
                     "diagnostic_experiment": bool(payload.get("approve_diagnostic_experiment")),
                     "candidate_trial": bool(payload.get("approve_candidate_trial")),
                 }
-                capabilities = build_capability_tools(
+                collaboration_root = case_root / "workspace"
+                collaboration_tools = filesystem_tools(
+                    collaboration_root,
+                    tools=["ls", "read_file", "write_file", "edit_file", "glob", "grep"],
+                )
+                configured_tools = {}
+                for name, spec in config.agents.items():
+                    configured_tools[name] = await resolve_configured_tools(
+                        builder,
+                        spec,
+                        workspace_root=collaboration_root,
+                    )
+                configured_tools.setdefault("controller", [])
+                if approvals["share_code"]:
+                    for name in ("controller", "diagnostician", "researcher", "builder"):
+                        configured_tools.setdefault(name, [])
+                        existing = {item.name for item in configured_tools[name]}
+                        configured_tools[name].extend(item for item in collaboration_tools if item.name not in existing)
+                public_research_tools = research_tools(store, model, search, contents, config.web_provider, approvals)
+                capability_catalog = build_capability_tools(
                     state_store=store,
                     target_context=target_context,
                     retrieval_url=config.retrieval_url,
@@ -155,6 +179,28 @@ async def meta_harness(config: MetaHarnessConfig, builder: Builder):
                     web_provider=config.web_provider,
                     evolution_root=case_root / "artifacts",
                     approvals=approvals,
+                    registered_research_tools=public_research_tools,
+                )
+                capability_by_name = {item.name: item for item in capability_catalog}
+                configured_controller_tools = configured_tools["controller"]
+                controller_spec = config.agents.get("controller")
+                if controller_spec is None or not controller_spec.runtime_tools:
+                    configured_controller_tools.extend(capability_catalog)
+                else:
+                    configured_controller_tools.extend(
+                        capability_by_name[name] for name in controller_spec.runtime_tools if name in capability_by_name
+                    )
+                researcher_spec = config.agents.get("researcher", AgentAssemblyConfig())
+                configured_tools["researcher"].extend(
+                    item for item in public_research_tools if item.name in researcher_spec.runtime_tools
+                )
+                for name, spec in config.agents.items():
+                    configured_tools[name] = apply_tool_descriptions(
+                        configured_tools.get(name, []), spec.tool_descriptions
+                    )
+                configured_controller_tools = apply_tool_descriptions(
+                    configured_controller_tools,
+                    config.agents.get("controller", AgentAssemblyConfig()).tool_descriptions,
                 )
                 rendered_controller_prompt = render_prompt_template(
                     prompt_template,
@@ -165,20 +211,30 @@ async def meta_harness(config: MetaHarnessConfig, builder: Builder):
                     approve_diagnostic_experiment=approvals["diagnostic_experiment"],
                     approve_candidate_trial=approvals["candidate_trial"],
                 )
-                sandbox_backend = (
-                    create_sandbox_backend(config.sandbox, f"meta-{case_id}") if config.sandbox is not None else None
-                )
                 agent = build_controller_agent(
                     model,
                     workspace_root=workspace_root,
                     evolution_root=case_root / "artifacts",
                     system_prompt=rendered_controller_prompt,
-                    capability_tools=capabilities,
+                    capability_tools=[],
                     recursion_limit=config.recursion_limit,
                     approvals=approvals,
-                    research_tools={"search": search, "contents": contents, "provider": config.web_provider},
-                    sandbox_backend=sandbox_backend,
+                    registered_research_tools=[],
                     allow_workspace_read=approvals["share_code"],
+                    controller_tools=configured_controller_tools,
+                    agent_tools=configured_tools,
+                    agent_specs=config.agents,
+                    agent_models=configured_models,
+                    controller_model=configured_models.get("controller"),
+                    prompt_base_directory=Path.cwd(),
+                    prompt_values={
+                        "case_id": case_id,
+                        "budget": store.snapshot().remaining_budget.model_dump(),
+                        "approve_public_ticket": approvals["public_ticket"],
+                        "approve_share_code": approvals["share_code"],
+                        "approve_diagnostic_experiment": approvals["diagnostic_experiment"],
+                        "approve_candidate_trial": approvals["candidate_trial"],
+                    },
                 )
                 request_context = {
                     "task": task,
@@ -188,16 +244,17 @@ async def meta_harness(config: MetaHarnessConfig, builder: Builder):
                     "budget": config.default_budget.model_dump(),
                     "state": store.snapshot().model_dump(mode="json"),
                 }
-                try:
-                    result = await agent.ainvoke(
-                        {"messages": [{"role": "user", "content": json.dumps(request_context, ensure_ascii=False)}]},
-                        config={"recursion_limit": config.recursion_limit},
-                    )
-                    messages = result.get("messages", [])
-                    return str(messages[-1].content) if messages else "Controller returned no final message."
-                finally:
-                    if sandbox_backend is not None:
-                        sandbox_backend.close()
+                result = await agent.run(json.dumps(request_context, ensure_ascii=False))
+                if result.get("status") == "completed":
+                    return str(result.get("output", ""))
+                return json.dumps(
+                    {
+                        "status": result.get("status", "error"),
+                        "termination_reason": result.get("termination_reason"),
+                        "result": result.get("result", {}),
+                    },
+                    ensure_ascii=False,
+                )
             if action == "inspect_trace":
                 case = inspect_trace(
                     _read(Path(str(payload["trace_path"])), config.max_input_bytes),

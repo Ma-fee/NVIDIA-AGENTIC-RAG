@@ -39,6 +39,44 @@ functions:
     web_search: meta_web_search
     web_contents: meta_web_contents
     web_provider: tavily
+    # Agent composition is configurable here. Each role can override its model,
+    # prompt, skills, NAT tools, function groups, filesystem tools and budgets.
+    agents:
+      controller:
+        model: deepseek_chat
+        prompt_file: src/robotics_meta_harness/meta_harness/prompts/controller.j2
+        runtime_tools: []
+        filesystem:
+          enabled: true
+          tools: [ls, read_file, write_file, edit_file, glob, grep]
+        max_tool_calls: 100
+        max_model_calls: 100
+        timeout_seconds: 300
+      diagnostician:
+        model: deepseek_chat
+        prompt_file: src/robotics_meta_harness/meta_harness/prompts/diagnostician.j2
+        filesystem:
+          enabled: true
+          tools: [ls, read_file, glob, grep]
+        max_tool_calls: 8
+        max_model_calls: 12
+        timeout_seconds: 180
+      researcher:
+        model: deepseek_chat
+        prompt_file: src/robotics_meta_harness/meta_harness/prompts/researcher.j2
+        runtime_tools: [research_public_ticket]
+        max_tool_calls: 8
+        max_model_calls: 12
+        timeout_seconds: 180
+      builder:
+        model: deepseek_chat
+        prompt_file: src/robotics_meta_harness/meta_harness/prompts/builder.j2
+        filesystem:
+          enabled: true
+          tools: [ls, read_file, write_file, edit_file, glob, grep]
+        max_tool_calls: 8
+        max_model_calls: 12
+        timeout_seconds: 180
 
 workflow:
   _type: meta_harness_workflow

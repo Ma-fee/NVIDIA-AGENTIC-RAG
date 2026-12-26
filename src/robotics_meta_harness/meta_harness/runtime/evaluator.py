@@ -12,12 +12,12 @@ from typing import Any
 
 from pydantic import Field
 
-from deep_researcher_agent.common import load_prompt
-from deep_researcher_agent.common import render_prompt_template
 from nat.builder.builder import Builder
 from nat.builder.framework_enum import LLMFrameworkEnum
 from nat.data_models.component_ref import FunctionGroupRef
 from nat.data_models.component_ref import LLMRef
+from robotics_meta_harness.common import load_prompt
+from robotics_meta_harness.common import render_prompt_template
 from robotics_meta_harness.harness.contracts import EVOLUTION_PLACEHOLDER
 from robotics_meta_harness.target_agent.retrieval_qa.runner import RetrievalQARunner
 
