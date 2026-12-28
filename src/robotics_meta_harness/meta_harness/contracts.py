@@ -74,6 +74,8 @@ class Artifact(BaseModel):
 
 class FailureCase(Artifact):
     case_id: CaseId
+    session_id: CaseId | None = None
+    qa_case_id: CaseId | None = None
     origin: Origin
     signal: Signal
     status: Literal["answered", "insufficient_evidence", "error", "chunk_result"]
@@ -274,6 +276,11 @@ class TargetAnchor(Artifact):
 
 class CandidatePlan(PlanDraft):
     case_id: CaseId
+    session_id: CaseId | None = None
+    qa_case_id: CaseId | None = None
+    source_failure_event_id: Annotated[str, StringConstraints(min_length=1, max_length=100)] = "unbound"
+    source_failure_signal: Signal | None = None
+    primary_metric: Annotated[str, StringConstraints(min_length=1, max_length=100)] = "unbound"
     target_context: list[TargetAnchor] = Field(max_length=24)
     parent_version: Annotated[str, StringConstraints(min_length=1, max_length=100)] = "placeholder-0"
     source_hypothesis_id: Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")] | None = None
@@ -324,6 +331,9 @@ class EvolutionHypothesis(Artifact):
 
     hypothesis_id: Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")]
     case_id: CaseId
+    session_id: CaseId | None = None
+    failure_event_id: Annotated[str, StringConstraints(min_length=1, max_length=100)] = "unbound"
+    primary_metric: Annotated[str, StringConstraints(min_length=1, max_length=100)] = "diagnostic evidence sufficiency"
     target_component: Literal["retrieval_qa.decision_instructions", "deferred"]
     statement: Text
     source_hypothesis_id: Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")]
@@ -422,6 +432,8 @@ class CandidateInstructionDraft(Artifact):
 class CandidateTrialReport(Artifact):
     case_id: CaseId
     experiment_id: Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")] = "unregistered"
+    source_failure_event_id: Annotated[str, StringConstraints(min_length=1, max_length=100)] = "unbound"
+    review_packet_sha256: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$|^unregistered$")] = "unregistered"
     dataset_id: Annotated[str, StringConstraints(min_length=1, max_length=200)] = "unregistered"
     candidate_id: Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")]
     candidate_version_id: Annotated[str, StringConstraints(min_length=1, max_length=100)] = "unmaterialized"
@@ -430,6 +442,8 @@ class CandidateTrialReport(Artifact):
     primary_metric: Text
     baseline_value: float
     candidate_value: float
+    optimization_case_count: int = Field(default=0, ge=0)
+    scored_case_count: int = Field(default=0, ge=0)
     baseline_metrics: dict[str, dict[str, float]] = Field(default_factory=dict, max_length=3)
     candidate_metrics: dict[str, dict[str, float]] = Field(default_factory=dict, max_length=3)
     validation_metrics: dict[str, float] = Field(default_factory=dict, max_length=10)

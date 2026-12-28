@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import uuid
@@ -55,6 +56,8 @@ def trial_tools(
             if dataset_path is None:
                 return "Candidate trial rejected (unknown experiment_id)."
             cases, dataset_id = load_reviewed_dataset(dataset_path)
+            if plan.qa_case_id is not None and plan.qa_case_id not in {item.case_id for item in cases}:
+                raise WorkbenchError("candidate QA case is not in the host reviewed dataset")
             instructions = materialized["decision_instructions"]
             parent_version, baseline_instructions = load_active_instructions(evolution_root)
             if (
@@ -63,10 +66,13 @@ def trial_tools(
                 or (materialized["manifest"]["parent_version"] != parent_version)
             ):
                 raise WorkbenchError("candidate is not based on the active version for this trial")
-            evidence = state_store.snapshot().failure_evidence
-            signal = evidence[-1].signal if evidence else None
-            if signal not in {"reference_not_cited", "answer_contract_error"}:
-                raise WorkbenchError("trial requires an eligible failure signal")
+            signal = plan.source_failure_signal
+            source_event = plan.source_failure_event_id
+            if signal not in {"reference_not_cited", "answer_contract_error"} or source_event == "unbound":
+                raise WorkbenchError("trial requires a candidate-bound eligible failure event")
+            failure = state_store.read_failure_evidence(source_event)
+            if failure.signal != signal:
+                raise WorkbenchError("candidate failure signal does not match its failure event")
             if not instructions or EVOLUTION_PLACEHOLDER in instructions:
                 return "Candidate snapshot must replace the <EVOLVE> decision_instructions placeholder."
             if plan.proposal is None or plan.proposal.decision_instructions != instructions:
@@ -78,7 +84,9 @@ def trial_tools(
             trial_id = f"trial-{uuid.uuid4().hex}"
 
             def save_for_host_review(rows):
-                _write_exclusive(state_store.root / f"{trial_id}.review.json", json.dumps(rows, ensure_ascii=False))
+                content = json.dumps(rows, ensure_ascii=False, sort_keys=True)
+                _write_exclusive(state_store.root / f"{trial_id}.review.json", content)
+                return hashlib.sha256(content.encode()).hexdigest()
 
             report = await run_candidate_trial(
                 plan.case_id,
@@ -91,6 +99,7 @@ def trial_tools(
                 experiment_id=experiment_id,
                 dataset_id=dataset_id,
                 failure_signal=signal,
+                source_failure_event_id=source_event,
                 review_sink=save_for_host_review,
             )
             state_store.record_experiment(report, artifact_id=trial_id)

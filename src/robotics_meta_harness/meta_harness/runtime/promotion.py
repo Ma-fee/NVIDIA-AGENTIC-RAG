@@ -30,6 +30,8 @@ def evaluate_promotion(report: CandidateTrialReport) -> PromotionDecision:
         failures.append("trial contains unexpected regressions")
     if report.prediction_misses:
         failures.append("trial predictions were not reconciled")
+    if report.optimization_case_count != report.scored_case_count:
+        failures.append("not all optimization cases were scored")
     for split in ("validation", "holdout"):
         baseline = report.baseline_metrics.get(split, {})
         candidate = report.candidate_metrics.get(split, {})
@@ -47,7 +49,7 @@ def evaluate_promotion(report: CandidateTrialReport) -> PromotionDecision:
         status = "promotable"
         reasons.extend(
             [
-                "Optimization metric improved.",
+                "Optimization metric improved on every optimization case.",
                 "Holdout and any supplied validation metrics passed structural gates.",
                 "Candidate remains pending explicit operator approval.",
             ]

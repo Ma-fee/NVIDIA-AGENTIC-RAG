@@ -70,6 +70,13 @@ async def build_candidate_from_hypothesis(
             )
         payload = json.loads(result.content)
         payload["case_id"] = hypothesis.case_id
+        payload["session_id"] = hypothesis.session_id or hypothesis.case_id
+        payload["qa_case_id"] = hypothesis.required_cases[0]
+        payload["source_failure_event_id"] = hypothesis.failure_event_id
+        payload["source_failure_signal"] = (
+            "reference_not_cited" if hypothesis.primary_metric == "reference_citation_rate" else "answer_contract_error"
+        )
+        payload["primary_metric"] = hypothesis.primary_metric
         payload["target_context"] = [excerpt.model_dump(exclude={"code"}) for excerpt in excerpts]
         payload["parent_version"] = parent_version
         payload["source_hypothesis_id"] = hypothesis.hypothesis_id
@@ -93,6 +100,12 @@ async def build_candidate_from_hypothesis(
         raise WorkbenchError("candidate named a case outside the evolution hypothesis")
     if plan.source_hypothesis_id != hypothesis.hypothesis_id:
         raise WorkbenchError("candidate source hypothesis does not match the requested hypothesis")
+    if plan.session_id not in {None, hypothesis.session_id or hypothesis.case_id}:
+        raise WorkbenchError("candidate session does not match the hypothesis")
+    if plan.source_failure_event_id != hypothesis.failure_event_id:
+        raise WorkbenchError("candidate failure event does not match the hypothesis")
+    if plan.primary_metric != hypothesis.primary_metric:
+        raise WorkbenchError("candidate primary metric does not match the hypothesis")
     if not set(plan.proposal.target_symbols) <= {excerpt.symbol for excerpt in excerpts}:
         raise WorkbenchError("candidate named a target symbol outside the supplied snapshot")
     return plan

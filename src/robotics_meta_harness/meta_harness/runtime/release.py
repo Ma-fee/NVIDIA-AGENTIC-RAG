@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 import tempfile
@@ -66,12 +67,29 @@ def publish_reviewed_trial(
         raise WorkbenchError("release requires explicit host approval and independent evidence review")
     with _release_lock(root) as active:
         report = store.read_candidate_trial(trial_id)
+        failure = store.read_failure_evidence(report.source_failure_event_id)
+        if failure.signal not in {"reference_not_cited", "answer_contract_error"}:
+            raise WorkbenchError("trial source failure is not eligible for V1 release")
         review_packet = store.root / f"{trial_id}.review.json"
         if review_packet.is_symlink() or not review_packet.is_file():
             raise WorkbenchError("private trial evidence review packet is missing")
+        review_hash = hashlib.sha256(review_packet.read_bytes()).hexdigest()
+        if review_hash != report.review_packet_sha256:
+            raise WorkbenchError("trial review packet has changed and requires re-review")
         dataset = reviewed_datasets.get(report.experiment_id)
-        if dataset is None or load_reviewed_dataset(dataset)[1] != report.dataset_id:
+        if dataset is None:
             raise WorkbenchError("reviewed dataset no longer matches the trial")
+        reviewed_cases, dataset_hash = load_reviewed_dataset(dataset)
+        if dataset_hash != report.dataset_id:
+            raise WorkbenchError("reviewed dataset no longer matches the trial")
+        try:
+            packet = json.loads(review_packet.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise WorkbenchError("trial review packet is invalid") from exc
+        if not isinstance(packet, list) or {item.get("case_id") for item in packet if isinstance(item, dict)} != {
+            case.case_id for case in reviewed_cases
+        }:
+            raise WorkbenchError("trial review packet does not cover the reviewed dataset")
         current, _ = load_active_instructions(root)
         snapshot = read_snapshot(root, report.candidate_version_id)
         manifest = snapshot["manifest"]

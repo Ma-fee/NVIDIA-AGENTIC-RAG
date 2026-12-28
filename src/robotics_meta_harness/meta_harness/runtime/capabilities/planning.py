@@ -38,14 +38,20 @@ def planning_tools(target_context, llm, approvals, state_store, evolution_root):
             require_approval(approvals.get("share_code", False), "candidate planning")
             hypothesis = EvolutionHypothesis.model_validate_json(hypothesis_json)
             excerpts = [TargetExcerpt.model_validate(item) for item in json.loads(excerpts_json)]
-            if hypothesis not in state_store.snapshot().evolution_hypotheses:
+            recorded = state_store.snapshot().evolution_hypotheses
+            if hypothesis not in recorded:
                 raise WorkbenchError("candidate hypothesis is not recorded for this case")
+            if hypothesis.session_id not in {None, state_store.case_id}:
+                raise WorkbenchError("candidate hypothesis session does not match this case")
             if excerpts != target_context():
                 raise WorkbenchError("target excerpts do not match the approved workspace")
             parent, instructions = load_active_instructions(evolution_root)
+            hypothesis = next(item for item in recorded if item.hypothesis_id == hypothesis.hypothesis_id)
             plan = await build_candidate_from_hypothesis(
                 hypothesis, excerpts, llm, parent_version=parent, baseline_instructions=instructions
             )
+            if plan.source_failure_event_id == "unbound" or plan.primary_metric == "unbound":
+                raise WorkbenchError("candidate must bind a failure event and primary metric")
             relative_snapshot = save_candidate_snapshot(plan, evolution_root)
             state_store.record_candidate(
                 {"candidate_plan": plan.model_dump(mode="json"), "snapshot_path": relative_snapshot}

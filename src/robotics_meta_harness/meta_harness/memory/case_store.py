@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from ..contracts import Budget
+from ..contracts import CandidatePlan
 from ..contracts import CandidateTrialReport
 from ..contracts import DiagnosticReport
 from ..contracts import EvolutionState
@@ -137,9 +138,24 @@ class StateStore:
 
     def append(
         self, event_type: str, artifact_type: str, artifact_id: str, summary: str, payload: dict[str, Any]
-    ) -> None:
+    ) -> str:
+        if event_type not in {
+            "failure_recorded",
+            "diagnosis_recorded",
+            "research_recorded",
+            "candidate_recorded",
+            "experiment_recorded",
+            "promotion_recorded",
+            "decision_recorded",
+            "approval_requested",
+            "case_consolidated",
+        }:
+            raise WorkbenchError("event type is not allowed")
         if event_type == "case_consolidated" and self.snapshot().status == "consolidated":
             raise WorkbenchError("case is already consolidated")
+        payload_case = payload.get("case_id")
+        if payload_case is not None and payload_case != self.case_id:
+            raise WorkbenchError("event payload case_id does not match the session")
         serialized = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
         event = StateEvent(
             event_id=f"event-{uuid.uuid4().hex}",
@@ -159,18 +175,19 @@ class StateStore:
                 stream.write(line)
         except OSError as exc:
             raise WorkbenchError("evolution state event could not be appended") from exc
+        return event.event_id
 
-    def record_failure(self, evidence: FailureEvidence, artifact_id: str = "failure_evidence") -> None:
-        self.append(
+    def record_failure(self, evidence: FailureEvidence, artifact_id: str | None = None) -> str:
+        return self.append(
             "failure_recorded",
             "FailureEvidence",
-            artifact_id,
+            artifact_id or f"failure-{uuid.uuid4().hex}",
             evidence.safe_summary,
             evidence.model_dump(mode="json"),
         )
 
-    def record_diagnosis(self, report: DiagnosticReport, artifact_id: str = "diagnostic_report") -> None:
-        self.append(
+    def record_diagnosis(self, report: DiagnosticReport, artifact_id: str = "diagnostic_report") -> str:
+        return self.append(
             "diagnosis_recorded",
             "DiagnosticReport",
             artifact_id,
@@ -178,8 +195,8 @@ class StateStore:
             report.model_dump(mode="json"),
         )
 
-    def record_decision(self, decision: MetaDecision, artifact_id: str = "meta_decision") -> None:
-        self.append(
+    def record_decision(self, decision: MetaDecision, artifact_id: str = "meta_decision") -> str:
+        return self.append(
             "decision_recorded",
             "MetaDecision",
             artifact_id,
@@ -187,8 +204,8 @@ class StateStore:
             decision.model_dump(mode="json"),
         )
 
-    def record_research(self, report: ResearchBrief, artifact_id: str = "research_brief") -> None:
-        self.append(
+    def record_research(self, report: ResearchBrief, artifact_id: str = "research_brief") -> str:
+        return self.append(
             "research_recorded",
             "ResearchBrief",
             artifact_id,
@@ -196,8 +213,15 @@ class StateStore:
             report.model_dump(mode="json"),
         )
 
-    def record_candidate(self, candidate: dict[str, Any], artifact_id: str = "candidate_plan") -> None:
-        self.append(
+    def record_candidate(self, candidate: dict[str, Any], artifact_id: str = "candidate_plan") -> str:
+        plan_payload = candidate.get("candidate_plan", candidate)
+        try:
+            plan = CandidatePlan.model_validate(plan_payload)
+        except (TypeError, ValueError) as exc:
+            raise WorkbenchError("candidate record does not match CandidatePlan") from exc
+        if plan.case_id != self.case_id:
+            raise WorkbenchError("candidate record case_id does not match the session")
+        return self.append(
             "candidate_recorded",
             "CandidatePlan",
             artifact_id,
@@ -207,17 +231,25 @@ class StateStore:
 
     def record_experiment(
         self, report: ExperimentReport | CandidateTrialReport, artifact_id: str = "experiment_report"
-    ) -> None:
+    ) -> str:
         summary = (
             report.interpretation if isinstance(report, ExperimentReport) else f"Candidate trial: {report.outcome}."
         )
-        self.append(
+        return self.append(
             "experiment_recorded",
             type(report).__name__,
             artifact_id,
             summary,
             report.model_dump(mode="json"),
         )
+
+    def read_failure_evidence(self, event_id: str) -> FailureEvidence:
+        matches = [
+            event for event in self._events() if event.event_id == event_id and event.event_type == "failure_recorded"
+        ]
+        if len(matches) != 1:
+            raise WorkbenchError("failure event was not found uniquely")
+        return FailureEvidence.model_validate(matches[0].payload)
 
     def read_candidate_trial(self, trial_id: str) -> CandidateTrialReport:
         reports = [
@@ -234,8 +266,8 @@ class StateStore:
             raise WorkbenchError("candidate trial is not registered for this case")
         return report
 
-    def record_promotion(self, decision: PromotionDecision, artifact_id: str = "promotion_decision") -> None:
-        self.append(
+    def record_promotion(self, decision: PromotionDecision, artifact_id: str = "promotion_decision") -> str:
+        return self.append(
             "promotion_recorded",
             "PromotionDecision",
             artifact_id,

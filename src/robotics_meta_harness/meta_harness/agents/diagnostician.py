@@ -167,6 +167,13 @@ def _evolution_hypotheses(case: FailureCase, report: DiagnosticReport) -> list[E
     """Map structural diagnosis to the V1 editable surface without inventing a fix."""
     evidence = build_failure_evidence(case)
     result = []
+    primary = (
+        "reference_citation_rate"
+        if case.signal == "reference_not_cited"
+        else "answer_contract_rate"
+        if case.signal == "answer_contract_error"
+        else "diagnostic evidence sufficiency"
+    )
     for hypothesis in report.hypotheses:
         eligible = case.signal in {"reference_not_cited", "answer_contract_error"} and hypothesis.attribution in {
             "planning",
@@ -179,7 +186,6 @@ def _evolution_hypotheses(case: FailureCase, report: DiagnosticReport) -> list[E
                 f"Test whether decision instructions can address {evidence.failure_type} without changing retrieval "
                 f"tools or evaluation rules: {hypothesis.statement}"
             )
-            primary = "reference_citation_rate" if case.signal == "reference_not_cited" else "answer_contract_rate"
             metrics = [primary, "reference coverage (diagnostic only)", "citation validity"]
             risks = [
                 "The agent may become overly conservative and abstain when evidence is sufficient.",
@@ -204,6 +210,9 @@ def _evolution_hypotheses(case: FailureCase, report: DiagnosticReport) -> list[E
             EvolutionHypothesis(
                 hypothesis_id=f"evolve-{hypothesis.hypothesis_id}",
                 case_id=case.case_id,
+                session_id=case.session_id or case.case_id,
+                failure_event_id="unbound",
+                primary_metric=primary,
                 target_component="retrieval_qa.decision_instructions" if eligible else "deferred",
                 statement=statement,
                 source_hypothesis_id=hypothesis.hypothesis_id,

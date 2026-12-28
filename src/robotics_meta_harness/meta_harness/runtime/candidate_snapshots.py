@@ -43,6 +43,11 @@ def save_candidate_snapshot(candidate: CandidatePlan, evolution_root: Path) -> s
         "decision_instructions_sha256": content_hash,
         "candidate_plan_sha256": plan_hash,
         "snapshot_sha256": snapshot_hash,
+        "source_failure_event_id": candidate.source_failure_event_id,
+        "source_failure_signal": candidate.source_failure_signal,
+        "primary_metric": candidate.primary_metric,
+        "session_id": candidate.session_id,
+        "qa_case_id": candidate.qa_case_id,
     }
     _write_exclusive(directory / "manifest.json", json.dumps(manifest, indent=2) + "\n")
     _write_exclusive(directory / "candidate_plan.json", plan_json)

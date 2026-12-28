@@ -51,7 +51,10 @@ def cases():
 
 @pytest.mark.parametrize("seen", [True, False])
 async def test_retrieval_without_citation_is_not_a_fix(seen):
-    plan = _candidate("Find more references").model_copy(update={"expected_fixes": ["first"]})
+    plan = _candidate("Find more references").model_copy(
+        update={"expected_fixes": ["first"], "primary_metric": "reference_citation_rate"}
+    )
+    plan = plan.model_copy(update={"source_failure_event_id": "unbound"})
     report = await run_candidate_trial(
         plan.case_id,
         plan,
@@ -67,7 +70,9 @@ async def test_retrieval_without_citation_is_not_a_fix(seen):
 
 
 async def test_aggregate_gain_cannot_override_missing_expected_fix():
-    plan = _candidate("Fix the wrong case").model_copy(update={"expected_fixes": ["first"]})
+    plan = _candidate("Fix the wrong case").model_copy(
+        update={"expected_fixes": ["first"], "primary_metric": "reference_citation_rate"}
+    )
     report = await run_candidate_trial(
         plan.case_id,
         plan,
@@ -81,6 +86,31 @@ async def test_aggregate_gain_cannot_override_missing_expected_fix():
     assert evaluate_promotion(report).status == "rejected"
 
 
+async def test_optimization_error_is_a_regression_even_when_other_case_improves():
+    class Broken(Runner):
+        async def run(self, question):
+            result = await super().run(question)
+            if question == "second":
+                result.update(status="error", termination_reason="tool_error", citations=[], observed_chunk_ids=[])
+            return result
+
+    plan = _candidate("Fix first").model_copy(
+        update={"expected_fixes": ["first"], "primary_metric": "reference_citation_rate"}
+    )
+    report = await run_candidate_trial(
+        plan.case_id,
+        plan,
+        cases(),
+        Runner(("control",)),
+        Broken(("first", "control")),
+        candidate_version_id="snapshot-test",
+    )
+    assert report.optimization_case_count == 2
+    assert report.scored_case_count == 1
+    assert "second" in report.unexpected_regressions
+    assert evaluate_promotion(report).status == "rejected"
+
+
 async def test_answer_contract_metric_comes_from_failure_signal():
     class InvalidCitation(Runner):
         async def run(self, question):
@@ -89,7 +119,9 @@ async def test_answer_contract_metric_comes_from_failure_signal():
                 result["citations"] = ["ref", "unobserved"]
             return result
 
-    plan = _candidate("Repair the contract").model_copy(update={"expected_fixes": ["first"]})
+    plan = _candidate("Repair the contract").model_copy(
+        update={"expected_fixes": ["first"], "primary_metric": "answer_contract_rate"}
+    )
     report = await run_candidate_trial(
         plan.case_id,
         plan,
@@ -106,7 +138,7 @@ async def test_answer_contract_metric_comes_from_failure_signal():
 
 async def test_two_trials_publish_and_rollback_to_parent(tmp_path, monkeypatch):
     store = StateStore(tmp_path / "memory", "case-1")
-    store.record_failure(
+    failure_event_id = store.record_failure(
         FailureEvidence(
             case_id="case-1",
             failure_type="retrieval_unused",
@@ -136,7 +168,15 @@ async def test_two_trials_publish_and_rollback_to_parent(tmp_path, monkeypatch):
     parent = "placeholder-0"
     published = []
     for case, instructions in [("first", "First fix"), ("second", "Second fix")]:
-        plan = _candidate(instructions).model_copy(update={"parent_version": parent, "expected_fixes": [case]})
+        plan = _candidate(instructions).model_copy(
+            update={
+                "parent_version": parent,
+                "expected_fixes": [case],
+                "source_failure_event_id": failure_event_id,
+                "source_failure_signal": "reference_not_cited",
+                "primary_metric": "reference_citation_rate",
+            }
+        )
         snapshot = root / save_candidate_snapshot(plan, root)
         version = json.loads((snapshot / "manifest.json").read_text())["version_id"]
         (run,) = trial.trial_tools(
@@ -153,6 +193,12 @@ async def test_two_trials_publish_and_rollback_to_parent(tmp_path, monkeypatch):
         assert set(response) == {"trial_id", "status"}
         with pytest.raises(WorkbenchError, match="evidence review"):
             publish_reviewed_trial(store, root, trial_id, registry, approve=True, evidence_support_verified=False)
+        review_packet = store.root / f"{trial_id}.review.json"
+        original_review = review_packet.read_text()
+        review_packet.write_text("[]")
+        with pytest.raises(WorkbenchError, match="review packet has changed"):
+            publish_reviewed_trial(store, root, trial_id, registry, approve=True, evidence_support_verified=True)
+        review_packet.write_text(original_review)
         original_dataset = dataset.read_text()
         dataset.write_text(original_dataset + "\n")
         with pytest.raises(WorkbenchError, match="dataset no longer matches"):

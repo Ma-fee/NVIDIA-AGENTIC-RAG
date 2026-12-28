@@ -182,7 +182,8 @@ async def run_candidate_trial(
     experiment_id: str = "unregistered",
     dataset_id: str = "unregistered",
     failure_signal: Literal["reference_not_cited", "answer_contract_error"] = "reference_not_cited",
-    review_sink: Callable[[list[dict[str, Any]]], None] | None = None,
+    source_failure_event_id: str = "unbound",
+    review_sink: Callable[[list[dict[str, Any]]], str] | None = None,
 ) -> CandidateTrialReport:
     """Compare baseline and candidate instructions on identical reviewed cases and fixed constraints."""
     if plan.case_id != case_id or plan.decision != "propose" or plan.proposal is None:
@@ -199,6 +200,11 @@ async def run_candidate_trial(
         raise WorkbenchError("candidate trial requires at least one optimization case")
     if not set(plan.expected_fixes) <= {item.case_id for item in optimization_cases}:
         raise WorkbenchError("expected fixes must name optimization cases")
+    if plan.source_failure_event_id != source_failure_event_id:
+        raise WorkbenchError("candidate and trial failure event IDs do not match")
+    expected_metric = "reference_citation_rate" if failure_signal == "reference_not_cited" else "answer_contract_rate"
+    if plan.primary_metric != expected_metric:
+        raise WorkbenchError("candidate and trial primary metrics do not match")
     try:
         async with asyncio.timeout(3600):
             baseline_by_case = await _score(baseline_runner, cases)
@@ -207,8 +213,9 @@ async def run_candidate_trial(
         raise WorkbenchError("candidate QA trial timed out") from None
     except Exception as exc:
         raise WorkbenchError(f"candidate QA trial failed ({type(exc).__name__})") from None
+    review_packet_sha256 = "unregistered"
     if review_sink is not None:
-        review_sink(
+        review_packet_sha256 = review_sink(
             [
                 {
                     "case_id": key,
@@ -285,6 +292,20 @@ async def run_candidate_trial(
     baseline_value = sum(baseline_success[key] for key in scored) / len(scored) if scored else 0.0
     candidate_value = sum(candidate_success[key] for key in scored) / len(scored) if scored else 0.0
     improved = candidate_value > baseline_value
+    optimization_contract_regressions = {
+        key
+        for key in (case.case_id for case in optimization_cases)
+        if _contract_passed(baseline_by_case[key]) and not _contract_passed(candidate_by_case[key])
+    }
+    optimization_execution_failures = {
+        key
+        for key in (case.case_id for case in optimization_cases)
+        if candidate_by_case[key].get("termination_reason")
+        in {"tool_budget_exceeded", "model_budget_exceeded", "tool_error"}
+    }
+    unexpected_regressions = sorted(
+        set(unexpected_regressions) | optimization_contract_regressions | optimization_execution_failures
+    )
     constraints_satisfied = constraints_satisfied and not unexpected_regressions
     outcome = "no_improvement" if scored else "inconclusive"
     if improved and constraints_satisfied:
@@ -298,13 +319,17 @@ async def run_candidate_trial(
     return CandidateTrialReport(
         case_id=case_id,
         experiment_id=experiment_id,
+        source_failure_event_id=source_failure_event_id,
         dataset_id=dataset_id,
         candidate_id=f"candidate-{hashlib.sha256(instructions.encode()).hexdigest()[:12]}",
+        review_packet_sha256=review_packet_sha256,
         candidate_version_id=candidate_version_id,
         parent_version=parent_version,
         primary_metric=f"{primary_metric} on optimization cases",
         baseline_value=baseline_value,
         candidate_value=candidate_value,
+        optimization_case_count=len(optimization_cases),
+        scored_case_count=len(scored),
         baseline_metrics=baseline_metrics,
         candidate_metrics=candidate_metrics,
         validation_metrics=candidate_metrics.get("validation", {}),
