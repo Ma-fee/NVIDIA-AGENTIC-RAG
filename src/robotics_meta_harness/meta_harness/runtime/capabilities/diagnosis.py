@@ -7,10 +7,10 @@ from __future__ import annotations
 
 from langchain_core.tools import tool
 
-from ...agents.diagnostician import diagnose
 from ...contracts import FailureCase
 from ...contracts import WorkbenchError
 from ...memory.case_store import StateStore
+from ...runtime.cycle import EvolutionCycleRunner
 
 
 def diagnosis_tools(state_store: StateStore):
@@ -20,8 +20,7 @@ def diagnosis_tools(state_store: StateStore):
 
         try:
             case = FailureCase.model_validate_json(case_json)
-            report = await diagnose(case)
-            state_store.record_diagnosis(report)
+            report = await EvolutionCycleRunner(state_store).diagnose_failure(case)
             return report.model_dump_json(indent=2)
         except (ValueError, WorkbenchError) as exc:
             return f"Diagnosis rejected ({type(exc).__name__})."

@@ -19,7 +19,9 @@ from ..contracts import CandidateTrialReport
 from ..contracts import DiagnosticReport
 from ..contracts import EvolutionState
 from ..contracts import ExperimentReport
+from ..contracts import FailureEvidence
 from ..contracts import MetaDecision
+from ..contracts import PromotionDecision
 from ..contracts import ResearchBrief
 from ..contracts import StateEvent
 from ..contracts import WorkbenchError
@@ -70,9 +72,13 @@ class StateStore:
         state = EvolutionState(case_id=self.case_id, remaining_budget=self.budget)
         for event in self._events():
             payload = event.payload
-            if event.event_type == "diagnosis_recorded":
+            if event.event_type == "failure_recorded":
+                state.failure_evidence.append(FailureEvidence.model_validate(payload))
+                state.artifacts["failure_evidence"] = event.artifact_id
+            elif event.event_type == "diagnosis_recorded":
                 report = DiagnosticReport.model_validate(payload)
                 state.known_hypotheses.extend(report.hypotheses)
+                state.evolution_hypotheses.extend(report.evolution_hypotheses)
                 state.artifacts["diagnosis"] = event.artifact_id
             elif event.event_type == "decision_recorded":
                 state.decisions.append(MetaDecision.model_validate(payload))
@@ -105,6 +111,12 @@ class StateStore:
                     report = ExperimentReport.model_validate(payload)
                     state.last_experiment_outcome = report.outcome
                 state.artifacts["experiment"] = event.artifact_id
+            elif event.event_type == "promotion_recorded":
+                decision = PromotionDecision.model_validate(payload)
+                state.promotion_decisions.append(decision)
+                state.artifacts["promotion"] = event.artifact_id
+                if decision.status in {"promotable", "approved"}:
+                    state.status = "awaiting_approval"
             elif event.event_type == "approval_requested":
                 state.status = "awaiting_approval"
             elif event.event_type == "case_consolidated":
@@ -135,6 +147,15 @@ class StateStore:
                 stream.write(line)
         except OSError as exc:
             raise WorkbenchError("evolution state event could not be appended") from exc
+
+    def record_failure(self, evidence: FailureEvidence, artifact_id: str = "failure_evidence") -> None:
+        self.append(
+            "failure_recorded",
+            "FailureEvidence",
+            artifact_id,
+            evidence.safe_summary,
+            evidence.model_dump(mode="json"),
+        )
 
     def record_diagnosis(self, report: DiagnosticReport, artifact_id: str = "diagnostic_report") -> None:
         self.append(
@@ -184,6 +205,15 @@ class StateStore:
             artifact_id,
             summary,
             report.model_dump(mode="json"),
+        )
+
+    def record_promotion(self, decision: PromotionDecision, artifact_id: str = "promotion_decision") -> None:
+        self.append(
+            "promotion_recorded",
+            "PromotionDecision",
+            artifact_id,
+            f"Candidate promotion decision: {decision.status}.",
+            decision.model_dump(mode="json"),
         )
 
     def request_approval(self, summary: str) -> None:

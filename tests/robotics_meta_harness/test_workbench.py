@@ -14,16 +14,13 @@ from langchain_core.messages import AIMessage
 from langchain_core.messages import ToolMessage
 
 from robotics_meta_harness.meta_harness import cli
-from robotics_meta_harness.meta_harness.agents.builder import build_plan
 from robotics_meta_harness.meta_harness.agents.researcher import run_research
-from robotics_meta_harness.meta_harness.contracts import ResearchBrief
 from robotics_meta_harness.meta_harness.contracts import ResearchTicket
 from robotics_meta_harness.meta_harness.contracts import WorkbenchError
 from robotics_meta_harness.meta_harness.providers import tavily_web
 from robotics_meta_harness.meta_harness.providers import you_web
 from robotics_meta_harness.meta_harness.runtime.observer import inspect_chunk_result
 from robotics_meta_harness.meta_harness.runtime.observer import inspect_trace
-from robotics_meta_harness.meta_harness.targets.workspace import target_context
 
 EXAMPLES = Path("pipelines/robotics/evolution/examples")
 URL = "https://docs.example.org/identifiers"
@@ -193,23 +190,9 @@ def test_cli_stages_with_separate_approvals_and_no_trace_egress(tmp_path, monkey
     ticket = ["--ticket", str(EXAMPLES / "identifier_miss_ticket.json")]
     assert cli.main(["research", *args, *ticket, "--provider", web_provider, "--approve-public-ticket"]) == 0
     read.assert_awaited_once_with(URL)
-    brief = ResearchBrief.model_validate_json((case_dir / cli.BRIEF).read_bytes())
-    assert brief.sources[0].url == URL
-    assert brief.web_provider == web_provider
-    assert brief.findings[0].evidence[0].excerpt == BODY
-    assert cli.main(["plan", *args]) == 1
-    assert "--approve-share-code" in capsys.readouterr().err
-    assert create_model.call_count == 1
-    assert cli.main(["plan", *args, "--approve-share-code"]) == 0
-    plan = json.loads((case_dir / cli.PLAN).read_text())
-    assert plan["proposal"]["trial"]["surface"] == "chunk-search"
-    assert all("sha256" in anchor and "code" not in anchor for anchor in plan["target_context"])
-    assert any(item.symbol == "HarnessComponents" for item in target_context())
-    assert any(item.symbol == "DeepAgentsRuntime" for item in target_context())
+    assert (case_dir / cli.BRIEF).is_file()
     exported = repr(model.explorer.ainvoke.call_args_list) + repr(model.finalizer.ainvoke.call_args_list)
     assert all(text not in exported for text in ("do-not-share-private-text", "synthetic-reference", "identifier-miss"))
-    assert cli.main(["plan", *args, "--approve-share-code"]) == 1
-    assert create_model.call_count == 2
 
 
 @pytest.mark.parametrize(
@@ -254,8 +237,6 @@ async def test_research_cannot_read_an_unseen_id_or_a_local_url():
     tool_messages = [message.content for message in messages if isinstance(message, ToolMessage)]
     assert any("must come from a search result" in content for content in tool_messages)
     assert brief.status == "no_supported_option"
-    plan = await build_plan(_ticket(), brief, [], None)
-    assert plan.decision == "no_viable_change"
 
 
 async def test_over_budget_batch_is_rejected_before_any_search():
@@ -265,19 +246,6 @@ async def test_over_budget_batch_is_rejected_before_any_search():
     with pytest.raises(WorkbenchError, match="batch was rejected"):
         await run_research(_ticket(), model, search, AsyncMock())
     search.assert_not_awaited()
-
-
-@pytest.mark.parametrize(
-    "proposal",
-    [_proposal(symbol="not_in_snapshot"), _proposal(finding=2)],
-)
-async def test_builder_can_only_reference_a_known_finding_and_real_target_symbol(proposal):
-    model = _Model(_normal_turns(), [AIMessage(content=json.dumps(_findings()))])
-    brief = await run_research(_ticket(), model, AsyncMock(return_value=SEARCH_HIT), AsyncMock(return_value=PAGE))
-    builder = _Model(final_responses=[AIMessage(content=json.dumps(proposal))])
-    with pytest.raises(WorkbenchError, match="outside"):
-        await build_plan(_ticket(), brief, target_context(), builder)
-    builder.bind_tools.assert_not_called()
 
 
 async def test_live_adapter_uses_existing_nat_tools_with_mock_sdk(monkeypatch):

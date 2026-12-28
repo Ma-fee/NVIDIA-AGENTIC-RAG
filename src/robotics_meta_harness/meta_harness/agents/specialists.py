@@ -41,8 +41,7 @@ def _prompts(prompts_dir: Path) -> dict[str, str]:
         "builder": render_prompt_template(
             load_prompt(prompts_dir, "builder"),
             case_artifact="Provided in the delegated task.",
-            diagnostic_report="Provided in the delegated task.",
-            research_brief="Optional; provided in the delegated task.",
+            evolution_hypothesis="Provided in the delegated task.",
         ),
     }
 

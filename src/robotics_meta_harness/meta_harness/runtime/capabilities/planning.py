@@ -9,15 +9,15 @@ import json
 
 from langchain_core.tools import tool
 
-from ...agents.builder import build_plan
-from ...contracts import ResearchBrief
-from ...contracts import ResearchTicket
+from ...agents.builder import build_candidate_from_hypothesis
+from ...contracts import EvolutionHypothesis
 from ...contracts import WorkbenchError
+from ...runtime.candidate_snapshots import save_candidate_snapshot
 from ...runtime.governance import require_approval
 from ...targets.workspace import TargetExcerpt
 
 
-def planning_tools(target_context, llm, approvals, state_store):
+def planning_tools(target_context, llm, approvals, state_store, evolution_root):
     @tool("read_approved_target_context")
     async def read_approved_target_context() -> str:
         """Read allowlisted target code excerpts after the caller explicitly approved code sharing."""
@@ -28,22 +28,28 @@ def planning_tools(target_context, llm, approvals, state_store):
         except WorkbenchError as exc:
             return f"Target context denied: {exc}"
 
-    @tool("build_candidate_plan")
-    async def build_candidate_plan(ticket_json: str, brief_json: str, excerpts_json: str) -> str:
-        """Build one bounded plan from a public ticket, verified ResearchBrief, and approved target excerpts."""
+    @tool("build_candidate_from_hypothesis")
+    async def build_candidate_from_hypothesis_tool(hypothesis_json: str, excerpts_json: str) -> str:
+        """Build one V1 decision-instructions candidate from an eligible EvolutionHypothesis."""
 
         try:
             require_approval(approvals.get("share_code", False), "candidate planning")
-            ticket = ResearchTicket.model_validate_json(ticket_json)
-            brief = ResearchBrief.model_validate_json(brief_json)
+            hypothesis = EvolutionHypothesis.model_validate_json(hypothesis_json)
             excerpts = [TargetExcerpt.model_validate(item) for item in json.loads(excerpts_json)]
-            plan = await build_plan(ticket, brief, excerpts, llm)
-            state_store.record_candidate(plan.model_dump(mode="json"))
-            return plan.model_dump_json(indent=2)
+            plan = await build_candidate_from_hypothesis(hypothesis, excerpts, llm)
+            relative_snapshot = save_candidate_snapshot(plan, evolution_root)
+            state_store.record_candidate(
+                {"candidate_plan": plan.model_dump(mode="json"), "snapshot_path": relative_snapshot}
+            )
+            return json.dumps(
+                {"candidate_plan": plan.model_dump(mode="json"), "snapshot_path": relative_snapshot},
+                ensure_ascii=False,
+                indent=2,
+            )
         except (ValueError, WorkbenchError) as exc:
             return f"Candidate plan rejected ({type(exc).__name__})."
 
     return [
         read_approved_target_context,
-        build_candidate_plan,
+        build_candidate_from_hypothesis_tool,
     ]

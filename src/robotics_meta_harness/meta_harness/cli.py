@@ -14,13 +14,11 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from . import providers
-from .agents.builder import build_plan
 from .agents.researcher import run_research
 from .contracts import Artifact
 from .contracts import CandidateReview
 from .contracts import EvolutionAgenda
 from .contracts import FailureCase
-from .contracts import ResearchBrief
 from .contracts import ResearchTicket
 from .contracts import WorkbenchError
 from .runtime.experiment import run_diagnostic_experiment
@@ -28,7 +26,6 @@ from .runtime.observer import draft_ticket
 from .runtime.observer import inspect_chunk_result
 from .runtime.observer import inspect_trace
 from .strategy import create_agenda
-from .targets.workspace import target_context
 
 FAILURE = "failure_case.json"
 DRAFT = "research_ticket.draft.json"
@@ -97,19 +94,6 @@ async def _research(args: argparse.Namespace) -> None:
     _write(args.case_dir / BRIEF, brief)
 
 
-async def _plan(args: argparse.Namespace) -> None:
-    if not args.approve_share_code:
-        raise WorkbenchError("--approve-share-code is required before sharing the allowlisted code snapshot")
-    ticket = _load(args.case_dir / TICKET, ResearchTicket)
-    brief = _load(args.case_dir / BRIEF, ResearchBrief)
-    _check_available(args.case_dir / PLAN)
-    if not brief.findings:
-        plan = await build_plan(ticket, brief, [], None)
-    else:
-        plan = await build_plan(ticket, brief, target_context(), providers.create_model())
-    _write(args.case_dir / PLAN, plan)
-
-
 def _strategize(args: argparse.Namespace) -> None:
     case = _load(args.case_dir / FAILURE, FailureCase)
     review = _load(args.review, CandidateReview)
@@ -145,10 +129,6 @@ def _parser() -> argparse.ArgumentParser:
     research.add_argument("--provider", choices=("you", "tavily"), default="you")
     research.add_argument("--approve-public-ticket", action="store_true")
 
-    plan = commands.add_parser("plan")
-    plan.add_argument("--case-dir", type=Path, required=True)
-    plan.add_argument("--approve-share-code", action="store_true")
-
     strategize = commands.add_parser("strategize")
     strategize.add_argument("--case-dir", type=Path, required=True)
     strategize.add_argument("--review", type=Path, required=True)
@@ -172,8 +152,6 @@ def main(argv: list[str] | None = None) -> int:
             _strategize(args)
         elif args.command == "research":
             asyncio.run(_research(args))
-        elif args.command == "plan":
-            asyncio.run(_plan(args))
         elif args.command == "experiment":
             asyncio.run(_experiment(args))
         else:

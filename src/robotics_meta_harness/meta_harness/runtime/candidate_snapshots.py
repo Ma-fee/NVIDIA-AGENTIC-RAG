@@ -36,7 +36,7 @@ def save_candidate_snapshot(candidate: CandidatePlan, evolution_root: Path) -> s
     manifest = {
         "version_kind": "file_snapshot",
         "version_id": f"snapshot-{snapshot_hash[:16]}",
-        "parent_version": "placeholder-0",
+        "parent_version": candidate.parent_version,
         "status": "pending_review",
         "component": "retrieval_qa.decision_instructions",
         "placeholder": EVOLUTION_PLACEHOLDER,

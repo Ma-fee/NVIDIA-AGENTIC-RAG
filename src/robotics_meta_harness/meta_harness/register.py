@@ -24,7 +24,6 @@ from robotics_meta_harness.common import load_prompt
 from robotics_meta_harness.common import render_prompt_template
 from robotics_meta_harness.harness import filesystem_tools
 
-from .agents.builder import build_plan
 from .agents.controller import build_controller_agent
 from .agents.diagnostician import diagnose
 from .configuration import AgentAssemblyConfig
@@ -35,8 +34,6 @@ from .contracts import CandidatePlan
 from .contracts import CandidateReview
 from .contracts import EvolutionAgenda
 from .contracts import FailureCase
-from .contracts import ResearchBrief
-from .contracts import ResearchTicket
 from .memory.case_store import StateStore
 from .runtime.capabilities.research import research_tools
 from .runtime.capability_factory import build_capability_tools
@@ -117,6 +114,7 @@ async def meta_harness(config: MetaHarnessConfig, builder: Builder):
         approve_share_code=False,
         approve_diagnostic_experiment=False,
         approve_candidate_trial=False,
+        approve_publish_candidate=False,
     )
     model = await builder.get_llm(config.llm, wrapper_type=LLMFrameworkEnum.LANGCHAIN)
     configured_models = {}
@@ -146,6 +144,7 @@ async def meta_harness(config: MetaHarnessConfig, builder: Builder):
                     "share_code": bool(payload.get("approve_share_code")),
                     "diagnostic_experiment": bool(payload.get("approve_diagnostic_experiment")),
                     "candidate_trial": bool(payload.get("approve_candidate_trial")),
+                    "publish_candidate": bool(payload.get("approve_publish_candidate")),
                 }
                 collaboration_root = case_root / "workspace"
                 collaboration_tools = filesystem_tools(
@@ -234,6 +233,10 @@ async def meta_harness(config: MetaHarnessConfig, builder: Builder):
                         "approve_share_code": approvals["share_code"],
                         "approve_diagnostic_experiment": approvals["diagnostic_experiment"],
                         "approve_candidate_trial": approvals["candidate_trial"],
+                        "approve_publish_candidate": approvals["publish_candidate"],
+                        "case_artifact": "Provided in the delegated task.",
+                        "public_ticket": "Provided in the delegated task.",
+                        "evolution_hypothesis": "Provided in the delegated task.",
                     },
                 )
                 request_context = {
@@ -299,15 +302,6 @@ async def meta_harness(config: MetaHarnessConfig, builder: Builder):
                 case = _load(str(payload["failure_case_path"]), config.max_input_bytes, FailureCase)
                 agenda = _load(str(payload["agenda_path"]), config.max_input_bytes, EvolutionAgenda)
                 return _json(await run_diagnostic_experiment(case, agenda, retrieval_url=config.retrieval_url))
-            if action == "plan":
-                ticket = _load(str(payload["ticket_path"]), config.max_input_bytes, ResearchTicket)
-                brief = _load(str(payload["brief_path"]), config.max_input_bytes, ResearchBrief)
-                if brief.findings and not payload.get("approve_share_code"):
-                    raise ValueError("plan requires approve_share_code")
-                excerpts = target_context() if brief.findings else []
-                return _json(
-                    await build_plan(ticket, brief, excerpts, model if excerpts else None, role_prompt=role_prompt)
-                )
             return json.dumps({"status": "error", "error": "unknown action"})
         except (ValueError, OSError, KeyError, TypeError) as exc:
             return json.dumps({"status": "error", "error": f"invalid Meta Harness request ({type(exc).__name__})"})

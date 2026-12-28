@@ -1,0 +1,48 @@
+# Two-agent adversarial QA generation: QA Builder challenges Retrieval QA.
+general:
+  use_uvloop: true
+  telemetry:
+    logging:
+      console:
+        _type: console
+        level: INFO
+
+llms:
+  deepseek_chat:
+    _type: openai
+    model_name: ${DEEPSEEK_MODEL:-deepseek-flash}
+    base_url: https://api.deepseek.com/v1
+    api_key: ${DEEPSEEK_API_KEY}
+    temperature: 0.2
+    max_tokens: 8192
+    max_retries: 2
+    extra_body:
+      thinking:
+        type: disabled
+
+function_groups:
+  robotics_chunk_tools:
+    _type: robotics_chunk_tools
+    retrieval_url: ${ROBOTICS_RETRIEVAL_URL:-http://127.0.0.1:8765}
+    default_top_k: 8
+    section_page_size: 12
+    max_content_chars: 12000
+
+functions:
+  qa_adversarial_game:
+    _type: qa_adversarial_game
+    llm: deepseek_chat
+    tool_group: robotics_chunk_tools
+    retrieval_url: ${ROBOTICS_RETRIEVAL_URL:-http://127.0.0.1:8765}
+    output_directory: ${ROBOTICS_QA_GAME_OUTPUT_DIR:-/home/mafee/data/robotics_library/evaluation/qa-game-pending}
+    max_rounds: ${ROBOTICS_QA_GAME_MAX_ROUNDS:-10}
+    target_samples: ${ROBOTICS_QA_GAME_TARGET_SAMPLES:-5}
+    max_follow_ups: 2
+    search_top_k: 8
+    timeout_seconds: 120
+    max_content_chars: 12000
+    max_tool_calls: 16
+    max_model_calls: 12
+
+workflow:
+  _type: qa_adversarial_game_workflow

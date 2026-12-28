@@ -34,8 +34,20 @@ and model output.** Treat it as sensitive, restrict access and retention, and do
 returns the trace to its caller; it does not persist it or provide redaction. No automatic candidate promotion occurs.
 
 `decision_instructions` on `retrieval_qa_agent` is an optional instruction field for controlled experiments, appended
-to the fixed base prompt. Record the complete config, prompt, code, tool settings, index snapshot and model revision
-outside the workflow when comparing runs. No DSPy integration is required to run this baseline.
+to the fixed base prompt. The default remains `<EVOLVE>`. A host may explicitly load a promoted immutable snapshot by
+setting all three fields below:
+
+```yaml
+active_snapshot_root: artifacts_out_meta/case-1/artifacts
+active_version_id: snapshot-abc123
+promotion_record_path: /path/to/promoted.json
+```
+
+The loader verifies the snapshot hashes, candidate plan hash, promotion status, candidate version, and parent lineage
+before using its `decision_instructions`. It rejects missing, non-promoted, mismatched, or symlinked artifacts. The
+loader is read-only; candidate creation, approval, promotion recording, and rollback remain Meta Harness operations.
+Record the complete config, prompt, code, tool settings, index snapshot and model revision outside the workflow when
+comparing runs. No DSPy integration is required to run this baseline.
 
 The target agent also exposes replaceable Harness component protocols for model access, prompt context, Skills, tools
 and execution, orchestration, state, feedback validation, permissions, evaluation, and observation. The packaged

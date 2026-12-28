@@ -31,7 +31,48 @@ class ReviewedQACase(Artifact):
     case_id: str = Field(min_length=1, max_length=64)
     question: str = Field(min_length=1, max_length=10000)
     reference_chunk_ids: list[str] = Field(min_length=1, max_length=50)
+    split: str = Field(default="optimization", pattern=r"^(optimization|validation|holdout)$")
     group: str = Field(default="default", min_length=1, max_length=80)
+
+
+class QAMetrics(Artifact):
+    answer_success_rate: float = Field(ge=0, le=1)
+    reference_coverage: float = Field(ge=0, le=1)
+    citation_validity: float = Field(ge=0, le=1)
+    tool_calls_mean: float = Field(ge=0)
+    model_calls_mean: float = Field(ge=0)
+
+
+def _metrics(results: dict[str, dict[str, Any]], cases: list[ReviewedQACase]) -> QAMetrics:
+    if not cases:
+        return QAMetrics(
+            answer_success_rate=0,
+            reference_coverage=0,
+            citation_validity=0,
+            tool_calls_mean=0,
+            model_calls_mean=0,
+        )
+    successes = []
+    coverage = []
+    valid_citations = []
+    tool_calls = []
+    model_calls = []
+    for case in cases:
+        result = results[case.case_id]
+        cited = set(result.get("citations", []))
+        observed = set(result.get("observed_chunk_ids", result.get("observed_chunks", [])))
+        successes.append(result.get("status") == "answered" and bool(cited.intersection(case.reference_chunk_ids)))
+        coverage.append(len(observed.intersection(case.reference_chunk_ids)) / len(case.reference_chunk_ids))
+        valid_citations.append(bool(cited) and cited <= observed)
+        tool_calls.append(float(result.get("tool_calls", 0)))
+        model_calls.append(float(result.get("model_calls", 0)))
+    return QAMetrics(
+        answer_success_rate=sum(successes) / len(cases),
+        reference_coverage=sum(coverage) / len(cases),
+        citation_validity=sum(valid_citations) / len(cases),
+        tool_calls_mean=sum(tool_calls) / len(cases),
+        model_calls_mean=sum(model_calls) / len(cases),
+    )
 
 
 async def build_instruction_runners(
@@ -71,15 +112,11 @@ async def build_instruction_runners(
     )
 
 
-async def _score(runner: Any, cases: list[ReviewedQACase]) -> tuple[float, dict[str, bool]]:
+async def _score(runner: Any, cases: list[ReviewedQACase]) -> dict[str, dict[str, Any]]:
     results = {}
     for case in cases:
-        result = await runner.run(case.question)
-        cited = set(result.get("citations", []))
-        results[case.case_id] = result.get("status") == "answered" and bool(
-            cited.intersection(case.reference_chunk_ids)
-        )
-    return sum(results.values()) / len(results), results
+        results[case.case_id] = await runner.run(case.question)
+    return results
 
 
 async def run_candidate_trial(
@@ -104,33 +141,88 @@ async def run_candidate_trial(
         raise WorkbenchError("reviewed QA case identifiers must be unique")
     try:
         async with asyncio.timeout(3600):
-            baseline, baseline_by_case = await _score(baseline_runner, cases)
-            candidate, candidate_by_case = await _score(candidate_runner, cases)
+            baseline_by_case = await _score(baseline_runner, cases)
+            candidate_by_case = await _score(candidate_runner, cases)
     except TimeoutError:
         raise WorkbenchError("candidate QA trial timed out") from None
     except Exception as exc:
         raise WorkbenchError(f"candidate QA trial failed ({type(exc).__name__})") from None
-    groups = {item.case_id: item.group for item in cases}
-    group_names = set(groups.values())
+    splits = {item.split for item in cases}
+    baseline_metrics = {}
+    candidate_metrics = {}
+    for split in ("optimization", "validation", "holdout"):
+        split_cases = [item for item in cases if item.split == split]
+        if split_cases:
+            baseline_metrics[split] = _metrics(baseline_by_case, split_cases).model_dump(mode="json")
+            candidate_metrics[split] = _metrics(candidate_by_case, split_cases).model_dump(mode="json")
+    optimization_cases = [item for item in cases if item.split == "optimization"]
+    if not optimization_cases:
+        raise WorkbenchError("candidate trial requires at least one optimization case")
+    baseline_optimization = _metrics(baseline_by_case, optimization_cases)
+    candidate_optimization = _metrics(candidate_by_case, optimization_cases)
     constraints_satisfied = all(
-        sum(candidate_by_case[item.case_id] for item in cases if item.group == group)
-        >= sum(baseline_by_case[item.case_id] for item in cases if item.group == group)
-        for group in group_names
+        candidate_metrics.get(split, {}).get(metric, 0) >= baseline_metrics.get(split, {}).get(metric, 0)
+        for split in splits
+        for metric in ("citation_validity", "reference_coverage")
+        if split != "optimization"
     )
-    outcome = "improved" if candidate > baseline and constraints_satisfied else "no_improvement"
+    references = {item.case_id: set(item.reference_chunk_ids) for item in cases}
+    baseline_success = {
+        case_id: result.get("status") == "answered"
+        and bool(set(result.get("citations", [])).intersection(references[case_id]))
+        for case_id, result in baseline_by_case.items()
+    }
+    candidate_success = {
+        case_id: result.get("status") == "answered"
+        and bool(set(result.get("citations", [])).intersection(references[case_id]))
+        for case_id, result in candidate_by_case.items()
+    }
+    expected_fixes = set(plan.expected_fixes)
+    expected_regressions = set(plan.expected_regressions)
+    actual_fixes = {
+        case_id for case_id in baseline_success if not baseline_success[case_id] and candidate_success[case_id]
+    }
+    actual_regressions = {
+        case_id for case_id in baseline_success if baseline_success[case_id] and not candidate_success[case_id]
+    }
+    prediction_hits = sorted((expected_fixes & actual_fixes) | (expected_regressions & actual_regressions))
+    prediction_misses = [
+        *[f"expected fix did not occur: {case_id}" for case_id in sorted(expected_fixes - actual_fixes)],
+        *[
+            f"expected regression did not occur: {case_id}"
+            for case_id in sorted(expected_regressions - actual_regressions)
+        ],
+    ]
+    unexpected_regressions = sorted(actual_regressions - expected_regressions)
+    improved = candidate_optimization.reference_coverage > baseline_optimization.reference_coverage
+    constraints_satisfied = constraints_satisfied and not unexpected_regressions
+    outcome = "improved" if improved and constraints_satisfied else "no_improvement"
+    checks = [
+        "citation_validity and reference_coverage must not regress on validation or holdout cases",
+        "candidate must improve reference_coverage on optimization cases",
+    ]
     return CandidateTrialReport(
         case_id=case_id,
         candidate_id=f"candidate-{hashlib.sha256(instructions.encode()).hexdigest()[:12]}",
         candidate_version_id=candidate_version_id,
         parent_version=parent_version,
-        primary_metric="fraction of reviewed cases answered with at least one reviewed reference citation",
-        baseline_value=baseline,
-        candidate_value=candidate,
+        primary_metric="reference coverage on optimization cases",
+        baseline_value=baseline_optimization.reference_coverage,
+        candidate_value=candidate_optimization.reference_coverage,
+        baseline_metrics=baseline_metrics,
+        candidate_metrics=candidate_metrics,
+        validation_metrics=candidate_metrics.get("validation", {}),
+        holdout_metrics=candidate_metrics.get("holdout", {}),
+        regression_checks=checks,
+        prediction_hits=prediction_hits,
+        prediction_misses=prediction_misses,
+        unexpected_regressions=unexpected_regressions,
         constraints_satisfied=constraints_satisfied,
         outcome=outcome,
         decision_instructions_sha256=hashlib.sha256(instructions.encode()).hexdigest(),
         scope_limits=[
-            f"Compared {len(cases)} fixed reviewed cases with identical runner tools and model configuration.",
+            f"Compared {len(cases)} fixed reviewed cases across splits={sorted(splits)} "
+            "with identical runner tools and model configuration.",
             "A cited reference membership check is a proxy metric and does not establish semantic answer correctness.",
             "No target source, evaluation criteria, case labels, or release version were changed.",
         ],

@@ -15,6 +15,7 @@ from .capabilities.experiments import experiment_tools
 from .capabilities.governance import governance_tools
 from .capabilities.memory import memory_tools
 from .capabilities.planning import planning_tools
+from .capabilities.promotion import promotion_tools
 from .capabilities.snapshots import snapshot_tools
 from .capabilities.trial import trial_tools
 
@@ -39,10 +40,11 @@ def build_capability_tools(
     return [
         *memory_tools(state_store),
         *diagnosis_tools(state_store),
-        *planning_tools(target_context, llm, approvals, state_store),
+        *planning_tools(target_context, llm, approvals, state_store, evolution_root),
         *registered_research_tools,
         *experiment_tools(state_store, retrieval_url, approvals),
         *snapshot_tools(evolution_root),
         *trial_tools(state_store, evolution_root, builder, llm, tool_group, approvals),
+        *promotion_tools(state_store, approvals, evolution_root),
         *governance_tools(state_store),
     ]

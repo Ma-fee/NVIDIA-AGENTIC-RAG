@@ -15,9 +15,11 @@ from pydantic import ValidationError
 
 from ..contracts import DiagnosticHypothesis
 from ..contracts import DiagnosticReport
+from ..contracts import EvolutionHypothesis
 from ..contracts import FailureCase
 from ..contracts import ResearchTicket
 from ..contracts import WorkbenchError
+from ..runtime.evidence import build_failure_evidence
 
 SYSTEM = """You are a diagnostician for a bounded document retrieval QA harness. Analyze only the structural case
 summary and public ticket supplied in the user message. Separate data, index, retrieval, ranking, tool policy,
@@ -161,6 +163,59 @@ def local_diagnosis(case: FailureCase) -> DiagnosticReport:
     )
 
 
+def _evolution_hypotheses(case: FailureCase, report: DiagnosticReport) -> list[EvolutionHypothesis]:
+    """Map structural diagnosis to the V1 editable surface without inventing a fix."""
+    evidence = build_failure_evidence(case)
+    result = []
+    for hypothesis in report.hypotheses:
+        eligible = case.signal in {"reference_not_cited", "answer_contract_error"} and hypothesis.attribution in {
+            "planning",
+            "context",
+            "generation",
+            "evaluation",
+        }
+        if eligible:
+            statement = (
+                f"Test whether decision instructions can address {evidence.failure_type} without changing retrieval "
+                f"tools or evaluation rules: {hypothesis.statement}"
+            )
+            metrics = ["reference coverage", "citation validity"]
+            risks = [
+                "The agent may become overly conservative and abstain when evidence is sufficient.",
+                "Additional verification guidance may increase model or tool calls.",
+            ]
+            requirements = [
+                "Compare baseline and candidate on the same reviewed cases.",
+                "Require cited identifiers to belong to evidence observed in the same run.",
+                "Check latency and tool/model budgets for regression.",
+            ]
+        else:
+            statement = (
+                f"The current evidence does not qualify a decision-instructions change for {evidence.failure_type}; "
+                f"validate the runtime or data boundary first: {hypothesis.statement}"
+            )
+            metrics = ["diagnostic evidence sufficiency"]
+            risks = ["A prompt change could mask a retrieval, tool, or runtime defect without fixing its cause."]
+            requirements = [
+                "Run the smallest discriminating structural or runtime probe before proposing a Prompt change.",
+            ]
+        result.append(
+            EvolutionHypothesis(
+                hypothesis_id=f"evolve-{hypothesis.hypothesis_id}",
+                case_id=case.case_id,
+                target_component="retrieval_qa.decision_instructions" if eligible else "deferred",
+                statement=statement,
+                source_hypothesis_id=hypothesis.hypothesis_id,
+                expected_metrics=metrics,
+                regression_risks=risks,
+                required_cases=[case.case_id],
+                validation_requirements=requirements,
+                eligible_for_candidate=eligible,
+            )
+        )
+    return result
+
+
 async def diagnose(
     case: FailureCase,
     ticket: ResearchTicket | None = None,
@@ -171,6 +226,7 @@ async def diagnose(
     """Prefer local evidence; use an LLM only to refine attribution, never to invent observations."""
     local = local_diagnosis(case)
     if model is None:
+        local.evolution_hypotheses = _evolution_hypotheses(case, local)
         return local
     safe_input = {
         "case": case.model_dump(),
@@ -198,4 +254,5 @@ async def diagnose(
     known = {item.hypothesis_id for item in local.hypotheses}
     if not set(item.hypothesis_id for item in report.hypotheses) & known:
         raise WorkbenchError("diagnosis introduced hypotheses without local structural support")
+    report.evolution_hypotheses = _evolution_hypotheses(case, report)
     return report

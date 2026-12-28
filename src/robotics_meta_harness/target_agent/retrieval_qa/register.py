@@ -39,6 +39,7 @@ from robotics_meta_harness.harness.contracts import ToolExecutionEnvironment
 from robotics_meta_harness.relay import agent_scope
 from robotics_meta_harness.target_agent.retrieval_qa.runner import RetrievalResultProcessor
 
+from .active_version import load_promoted_instructions
 from .runner import RetrievalQARunner
 from .runtime import build_graph_runtime
 from .skills import load_builtin_skills
@@ -87,6 +88,19 @@ class RetrievalQAConfig(FunctionBaseConfig, name="retrieval_qa_agent"):
         default=None,
         description="Optional private SQLite path for LangGraph checkpoints; disabled unless explicitly configured",
     )
+    active_snapshot_root: str | None = Field(
+        default=None,
+        description="Optional candidate snapshot root for an explicitly selected promoted version",
+    )
+    active_version_id: str | None = Field(
+        default=None,
+        max_length=100,
+        description="Promoted candidate version to load; requires active_snapshot_root and promotion_record_path",
+    )
+    promotion_record_path: str | None = Field(
+        default=None,
+        description="Host supplied JSON promotion record for active_version_id",
+    )
 
 
 class RetrievalQAWorkflowConfig(FunctionBaseConfig, name="retrieval_qa_workflow"):
@@ -119,8 +133,17 @@ async def retrieval_qa_agent(config: RetrievalQAConfig, builder: Builder):
         return content
 
     tools.append(load_skill)
+    decision_instructions = config.decision_instructions
+    if config.active_version_id is not None:
+        if config.active_snapshot_root is None or config.promotion_record_path is None:
+            raise ValueError("active_version_id requires active_snapshot_root and promotion_record_path")
+        decision_instructions = load_promoted_instructions(
+            config.active_snapshot_root,
+            config.active_version_id,
+            config.promotion_record_path,
+        )
     prompt = render_prompt_template(
-        load_prompt(Path(__file__).parent / "prompts", "agent"), decision_instructions=config.decision_instructions
+        load_prompt(Path(__file__).parent / "prompts", "agent"), decision_instructions=decision_instructions
     )
     context_builder = None
     if config.request_context_template is not None:

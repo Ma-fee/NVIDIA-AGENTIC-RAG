@@ -31,6 +31,15 @@ Signal = Literal[
     "reference_not_cited",
     "not_determined",
 ]
+FailureType = Literal[
+    "retrieval_miss",
+    "retrieval_unused",
+    "tool_failure",
+    "tool_policy",
+    "answer_contract",
+    "execution_boundary",
+    "undetermined",
+]
 Attribution = Literal[
     "data",
     "index",
@@ -266,6 +275,39 @@ class TargetAnchor(Artifact):
 class CandidatePlan(PlanDraft):
     case_id: CaseId
     target_context: list[TargetAnchor] = Field(max_length=24)
+    parent_version: Annotated[str, StringConstraints(min_length=1, max_length=100)] = "placeholder-0"
+    source_hypothesis_id: Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")] | None = None
+    expected_fixes: list[CaseId] = Field(default_factory=list, max_length=20)
+    expected_regressions: list[CaseId] = Field(default_factory=list, max_length=20)
+    expected_metric_delta: dict[str, Text] = Field(default_factory=dict, max_length=8)
+    regression_risks: list[Text] = Field(default_factory=list, max_length=6)
+    rejection_conditions: list[Text] = Field(default_factory=list, max_length=8)
+
+
+class FailureEvidence(Artifact):
+    """A minimized, structural description of one observed failure.
+
+    This artifact deliberately excludes raw trace text, queries, document content,
+    and tool arguments. It is safe to pass to diagnosis and persist in the case
+    store, while retaining enough information to choose a bounded next probe.
+    """
+
+    case_id: CaseId
+    failure_type: FailureType
+    signal: Signal
+    surface: Surface
+    symptoms: list[Text] = Field(min_length=1, max_length=8)
+    observed_chunk_ids: list[Annotated[str, StringConstraints(min_length=1, max_length=256)]] = Field(
+        default_factory=list, max_length=50
+    )
+    reference_chunk_ids: list[Annotated[str, StringConstraints(min_length=1, max_length=256)]] = Field(
+        default_factory=list, max_length=50
+    )
+    agent_version: Annotated[str, StringConstraints(min_length=1, max_length=100)] = "unknown"
+    tool_path: list[Annotated[str, StringConstraints(min_length=1, max_length=100)]] = Field(
+        default_factory=list, max_length=20
+    )
+    safe_summary: Text
 
 
 class DiagnosticHypothesis(Artifact):
@@ -277,11 +319,27 @@ class DiagnosticHypothesis(Artifact):
     confidence: float = Field(ge=0, le=1)
 
 
+class EvolutionHypothesis(Artifact):
+    """A bounded, testable Harness change hypothesis derived from failure evidence."""
+
+    hypothesis_id: Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")]
+    case_id: CaseId
+    target_component: Literal["retrieval_qa.decision_instructions", "deferred"]
+    statement: Text
+    source_hypothesis_id: Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")]
+    expected_metrics: list[Text] = Field(min_length=1, max_length=6)
+    regression_risks: list[Text] = Field(min_length=1, max_length=6)
+    required_cases: list[CaseId] = Field(min_length=1, max_length=20)
+    validation_requirements: list[Text] = Field(min_length=1, max_length=6)
+    eligible_for_candidate: bool = False
+
+
 class DiagnosticReport(Artifact):
     case_id: CaseId
     primary_attribution: Attribution
     summary: Text
     hypotheses: list[DiagnosticHypothesis] = Field(min_length=1, max_length=6)
+    evolution_hypotheses: list[EvolutionHypothesis] = Field(default_factory=list, max_length=6)
     evidence_sufficient: bool
     requires_external_research: bool
     requires_runtime_probe: bool
@@ -309,10 +367,12 @@ class StateEvent(Artifact):
     case_id: CaseId
     event_type: Literal[
         "case_opened",
+        "failure_recorded",
         "diagnosis_recorded",
         "research_recorded",
         "candidate_recorded",
         "experiment_recorded",
+        "promotion_recorded",
         "decision_recorded",
         "approval_requested",
         "case_consolidated",
@@ -331,9 +391,12 @@ class EvolutionState(Artifact):
     iteration: int = Field(default=0, ge=0, le=100)
     remaining_budget: Budget = Field(default_factory=Budget)
     known_hypotheses: list[DiagnosticHypothesis] = Field(default_factory=list, max_length=50)
+    evolution_hypotheses: list[EvolutionHypothesis] = Field(default_factory=list, max_length=50)
+    failure_evidence: list[FailureEvidence] = Field(default_factory=list, max_length=50)
     decisions: list[MetaDecision] = Field(default_factory=list, max_length=100)
     artifacts: dict[str, str] = Field(default_factory=dict, max_length=100)
     last_experiment_outcome: str | None = None
+    promotion_decisions: list[PromotionDecision] = Field(default_factory=list, max_length=50)
     next_step: ControllerAction | None = None
 
 
@@ -365,7 +428,31 @@ class CandidateTrialReport(Artifact):
     primary_metric: Text
     baseline_value: float
     candidate_value: float
+    baseline_metrics: dict[str, dict[str, float]] = Field(default_factory=dict, max_length=3)
+    candidate_metrics: dict[str, dict[str, float]] = Field(default_factory=dict, max_length=3)
+    validation_metrics: dict[str, float] = Field(default_factory=dict, max_length=10)
+    holdout_metrics: dict[str, float] = Field(default_factory=dict, max_length=10)
+    regression_checks: list[Text] = Field(min_length=1, max_length=8)
+    prediction_hits: list[CaseId] = Field(default_factory=list, max_length=20)
+    prediction_misses: list[Text] = Field(default_factory=list, max_length=20)
+    unexpected_regressions: list[CaseId] = Field(default_factory=list, max_length=20)
     constraints_satisfied: bool
     outcome: Literal["improved", "no_improvement", "inconclusive"]
     decision_instructions_sha256: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
     scope_limits: list[Text] = Field(min_length=1, max_length=8)
+
+
+class PromotionDecision(Artifact):
+    """Deterministic release gate for one materialized candidate trial."""
+
+    case_id: CaseId
+    candidate_version_id: Annotated[str, StringConstraints(min_length=1, max_length=100)]
+    parent_version: Annotated[str, StringConstraints(min_length=1, max_length=100)]
+    status: Literal["evaluated", "promotable", "approved", "promoted", "rejected", "rolled_back"]
+    baseline_metrics: dict[str, dict[str, float]] = Field(default_factory=dict, max_length=3)
+    candidate_metrics: dict[str, dict[str, float]] = Field(default_factory=dict, max_length=3)
+    holdout_metrics: dict[str, float] = Field(default_factory=dict, max_length=10)
+    hard_gate_failures: list[Text] = Field(default_factory=list, max_length=10)
+    reasons: list[Text] = Field(min_length=1, max_length=10)
+    rollback_to_version: Annotated[str, StringConstraints(min_length=1, max_length=100)] | None = None
+    trial_report_id: Annotated[str, StringConstraints(min_length=1, max_length=100)]
