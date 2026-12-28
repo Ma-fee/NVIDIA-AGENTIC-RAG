@@ -9,6 +9,8 @@ import json
 
 from langchain_core.tools import tool
 
+from robotics_meta_harness.target_agent.retrieval_qa.active_version import load_active_instructions
+
 from ...agents.builder import build_candidate_from_hypothesis
 from ...contracts import EvolutionHypothesis
 from ...contracts import WorkbenchError
@@ -36,7 +38,14 @@ def planning_tools(target_context, llm, approvals, state_store, evolution_root):
             require_approval(approvals.get("share_code", False), "candidate planning")
             hypothesis = EvolutionHypothesis.model_validate_json(hypothesis_json)
             excerpts = [TargetExcerpt.model_validate(item) for item in json.loads(excerpts_json)]
-            plan = await build_candidate_from_hypothesis(hypothesis, excerpts, llm)
+            if hypothesis not in state_store.snapshot().evolution_hypotheses:
+                raise WorkbenchError("candidate hypothesis is not recorded for this case")
+            if excerpts != target_context():
+                raise WorkbenchError("target excerpts do not match the approved workspace")
+            parent, instructions = load_active_instructions(evolution_root)
+            plan = await build_candidate_from_hypothesis(
+                hypothesis, excerpts, llm, parent_version=parent, baseline_instructions=instructions
+            )
             relative_snapshot = save_candidate_snapshot(plan, evolution_root)
             state_store.record_candidate(
                 {"candidate_plan": plan.model_dump(mode="json"), "snapshot_path": relative_snapshot}
@@ -46,7 +55,7 @@ def planning_tools(target_context, llm, approvals, state_store, evolution_root):
                 ensure_ascii=False,
                 indent=2,
             )
-        except (ValueError, WorkbenchError) as exc:
+        except (OSError, ValueError, WorkbenchError) as exc:
             return f"Candidate plan rejected ({type(exc).__name__})."
 
     return [

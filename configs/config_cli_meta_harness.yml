@@ -20,6 +20,14 @@ llms:
       thinking:
         type: disabled
 
+function_groups:
+  robotics_chunk_tools:
+    _type: robotics_chunk_tools
+    retrieval_url: ${ROBOTICS_RETRIEVAL_URL:-http://127.0.0.1:8765}
+    default_top_k: 8
+    section_page_size: 12
+    max_content_chars: 12000
+
 functions:
   meta_web_search:
     _type: tavily_web_search
@@ -39,6 +47,9 @@ functions:
     web_search: meta_web_search
     web_contents: meta_web_contents
     web_provider: tavily
+    evolution_root: ${ROBOTICS_EVOLUTION_ROOT:-artifacts_out_meta}
+    reviewed_datasets: {} # host-provided experiment ID -> reviewed JSON file
+    approved_trial_versions: {} # host-approved experiment ID -> exact candidate snapshot ID
     # Agent composition is configurable here. Each role can override its model,
     # prompt, skills, NAT tools, function groups, filesystem tools and budgets.
     agents:

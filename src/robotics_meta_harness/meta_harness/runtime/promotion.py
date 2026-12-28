@@ -16,21 +16,30 @@ def evaluate_promotion(report: CandidateTrialReport) -> PromotionDecision:
     reasons: list[str] = []
     if report.candidate_version_id == "unmaterialized":
         failures.append("candidate snapshot is not materialized")
+    if (
+        report.primary_metric
+        not in {"reference_citation_rate on optimization cases", "answer_contract_rate on optimization cases"}
+        or not 0 <= report.baseline_value < report.candidate_value <= 1
+    ):
+        failures.append("trial did not improve an eligible V1 metric")
     if report.outcome != "improved":
         failures.append(f"trial outcome is {report.outcome}")
     if not report.constraints_satisfied:
         failures.append("trial constraints are not satisfied")
     if report.unexpected_regressions:
         failures.append("trial contains unexpected regressions")
-    if not report.holdout_metrics:
-        failures.append("holdout metrics are required for promotion")
-    for metric in ("reference_coverage", "citation_validity"):
-        baseline = report.baseline_metrics.get("holdout", {}).get(metric)
-        candidate = report.candidate_metrics.get("holdout", {}).get(metric)
-        if baseline is None or candidate is None:
-            failures.append(f"holdout metric is missing: {metric}")
-        elif candidate < baseline:
-            failures.append(f"holdout regression: {metric}")
+    if report.prediction_misses:
+        failures.append("trial predictions were not reconciled")
+    for split in ("validation", "holdout"):
+        baseline = report.baseline_metrics.get(split, {})
+        candidate = report.candidate_metrics.get(split, {})
+        if split == "validation" and not (baseline or candidate):
+            continue
+        metrics = ("reference_coverage", "reference_citation_rate", "answer_contract_rate", "citation_validity")
+        if any(metric not in baseline or metric not in candidate for metric in metrics):
+            failures.append(f"{split} metrics are missing")
+        elif any(not 0 <= baseline[metric] <= candidate[metric] <= 1 for metric in metrics):
+            failures.append(f"{split} metrics regressed or are invalid")
     if failures:
         status = "rejected"
         reasons.append("Candidate failed one or more deterministic promotion gates.")
@@ -39,7 +48,7 @@ def evaluate_promotion(report: CandidateTrialReport) -> PromotionDecision:
         reasons.extend(
             [
                 "Optimization metric improved.",
-                "Validation and holdout hard gates passed.",
+                "Holdout and any supplied validation metrics passed structural gates.",
                 "Candidate remains pending explicit operator approval.",
             ]
         )

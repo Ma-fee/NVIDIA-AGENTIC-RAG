@@ -17,7 +17,7 @@ def memory_tools(state_store: StateStore):
     @tool("memory_read")
     async def memory_read() -> str:
         """Read the current minimized evolution snapshot, including hypotheses, outcomes and remaining budgets."""
-        return state_store.snapshot().model_dump_json(indent=2)
+        return json.dumps(state_store.controller_view(), ensure_ascii=False, indent=2)
 
     @tool("memory_record")
     async def memory_record(event_type: str, summary: str, artifact_id: str, payload_json: str) -> str:

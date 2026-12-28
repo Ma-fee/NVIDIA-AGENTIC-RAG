@@ -47,7 +47,12 @@ The output directory contains a pending review dataset:
 
 - `topics.tsv` — accepted question and answer rows;
 - `qrels.txt` — question to evidence chunk relations;
+- `rejected_questions.json` — separate pending-review failure questions with the original pre-answer reference IDs
+  and a structural rejection reason; these are not qrels;
 - `dataset.json` — pending review metadata.
+
+Use a new output directory for each run. These files are private, written without overwriting a prior game export,
+and do not automatically populate any evaluation split.
 
 ## Acceptance rules
 
@@ -67,7 +72,7 @@ required before using the data as an evaluation split.
 
 ## Bounded adversarial behavior
 
-Rejected answers are retained in the turn record returned by the game and can be used
-to create harder follow-up challenges. The game stops at `max_rounds`, or earlier when
-`target_samples` accepted rows have been produced. `max_follow_ups` bounds how many
-rejected turns request a targeted follow-up.
+Rejected answers with a valid judgment are retained in the returned turn record. When a judge requests a follow-up,
+`max_follow_ups` bounds how many subsequent Builder challenges receive the preceding failed question and feedback.
+Retrieval QA still sees only the newly issued question, not the feedback, previous answer or reference IDs. The game
+stops at `max_rounds`, or earlier when `target_samples` accepted rows have been produced.

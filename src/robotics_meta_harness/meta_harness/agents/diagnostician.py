@@ -179,7 +179,8 @@ def _evolution_hypotheses(case: FailureCase, report: DiagnosticReport) -> list[E
                 f"Test whether decision instructions can address {evidence.failure_type} without changing retrieval "
                 f"tools or evaluation rules: {hypothesis.statement}"
             )
-            metrics = ["reference coverage", "citation validity"]
+            primary = "reference_citation_rate" if case.signal == "reference_not_cited" else "answer_contract_rate"
+            metrics = [primary, "reference coverage (diagnostic only)", "citation validity"]
             risks = [
                 "The agent may become overly conservative and abstain when evidence is sufficient.",
                 "Additional verification guidance may increase model or tool calls.",

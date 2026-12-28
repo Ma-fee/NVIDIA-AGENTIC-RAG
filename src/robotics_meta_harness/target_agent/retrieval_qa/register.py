@@ -39,6 +39,7 @@ from robotics_meta_harness.harness.contracts import ToolExecutionEnvironment
 from robotics_meta_harness.relay import agent_scope
 from robotics_meta_harness.target_agent.retrieval_qa.runner import RetrievalResultProcessor
 
+from .active_version import load_active_instructions
 from .active_version import load_promoted_instructions
 from .runner import RetrievalQARunner
 from .runtime import build_graph_runtime
@@ -107,8 +108,8 @@ class RetrievalQAWorkflowConfig(FunctionBaseConfig, name="retrieval_qa_workflow"
     """String-input workflow returning the answer and its sensitive execution trace as JSON."""
 
 
-@register_function(config_type=RetrievalQAConfig, framework_wrappers=[LLMFrameworkEnum.LANGCHAIN])
-async def retrieval_qa_agent(config: RetrievalQAConfig, builder: Builder):
+async def build_qa_runner_factory(config: RetrievalQAConfig, builder: Builder):
+    """Resolve shared QA dependencies for both serving and isolated trials."""
     model = await builder.get_llm(config.llm, wrapper_type=LLMFrameworkEnum.LANGCHAIN)
     all_tools = await builder.get_tools(tool_names=[config.tool_group], wrapper_type=LLMFrameworkEnum.LANGCHAIN)
     group = str(config.tool_group)
@@ -133,18 +134,7 @@ async def retrieval_qa_agent(config: RetrievalQAConfig, builder: Builder):
         return content
 
     tools.append(load_skill)
-    decision_instructions = config.decision_instructions
-    if config.active_version_id is not None:
-        if config.active_snapshot_root is None or config.promotion_record_path is None:
-            raise ValueError("active_version_id requires active_snapshot_root and promotion_record_path")
-        decision_instructions = load_promoted_instructions(
-            config.active_snapshot_root,
-            config.active_version_id,
-            config.promotion_record_path,
-        )
-    prompt = render_prompt_template(
-        load_prompt(Path(__file__).parent / "prompts", "agent"), decision_instructions=decision_instructions
-    )
+    template = load_prompt(Path(__file__).parent / "prompts", "agent")
     context_builder = None
     if config.request_context_template is not None:
         context_template = config.request_context_template
@@ -152,31 +142,52 @@ async def retrieval_qa_agent(config: RetrievalQAConfig, builder: Builder):
         def context_builder(question: str) -> str:
             return render_prompt_template(context_template, question=question)
 
+    def build(instructions: str, *, observer=None, checkpointer=None):
+        observer = observer if observer is not None else RelayScopeObserver()
+        prompt = render_prompt_template(template, decision_instructions=instructions)
+        defaults = HarnessComponents.defaults(model=model, prompt=prompt, tools=tools)
+        audit = AuditMiddleware(sink=observer.audit, agent="robotics_retrieval_qa")
+        components = HarnessComponents(
+            model=defaults.model,
+            prompt_context=PromptContext(prompt, context_builder),
+            tool_registry=StaticToolRegistry(
+                tuple(tools),
+                classes={item.name: ("special" if item.name == "load_skill" else "tool") for item in tools},
+                budgeted_names=frozenset(item.name for item in tools if item.name != "load_skill"),
+            ),
+            skill_registry=skill_registry,
+            execution_environment=ToolExecutionEnvironment({item.name: item for item in tools}),
+            session_state_factory=InMemorySessionState,
+            validator=DefaultFeedbackValidator(),
+            approval_policy=defaults.approval_policy,
+            observer=observer,
+            evaluator=DefaultCandidateEvaluator(),
+            stop_condition=BoundedStopCondition(config.timeout_seconds),
+            subagent_router=defaults.subagent_router,
+            hooks=(NoopOrchestrationHook(), AuditHook(audit)),
+            middleware=(audit,),
+            tool_result_processor=RetrievalResultProcessor(evidence_tools),
+        )
+        return RetrievalQARunner(
+            model,
+            tools,
+            prompt,
+            evidence_tools=evidence_tools,
+            components=components,
+            runtime=build_graph_runtime(),
+            checkpointer=checkpointer,
+            max_tool_calls=config.max_tool_calls,
+            max_model_calls=config.max_model_calls,
+            timeout_seconds=config.timeout_seconds,
+        )
+
+    return build
+
+
+@register_function(config_type=RetrievalQAConfig, framework_wrappers=[LLMFrameworkEnum.LANGCHAIN])
+async def retrieval_qa_agent(config: RetrievalQAConfig, builder: Builder):
+    build_runner = await build_qa_runner_factory(config, builder)
     observer = RelayScopeObserver()
-    components = HarnessComponents.defaults(model=model, prompt=prompt, tools=tools)
-    audit_middleware = AuditMiddleware(sink=observer.audit, agent="robotics_retrieval_qa")
-    components = HarnessComponents(
-        model=components.model,
-        prompt_context=PromptContext(prompt, context_builder),
-        tool_registry=StaticToolRegistry(
-            tuple(tools),
-            classes={item.name: ("special" if item.name == "load_skill" else "tool") for item in tools},
-            budgeted_names=frozenset(item.name for item in tools if item.name != "load_skill"),
-        ),
-        skill_registry=skill_registry,
-        execution_environment=ToolExecutionEnvironment({item.name: item for item in tools}),
-        session_state_factory=InMemorySessionState,
-        validator=DefaultFeedbackValidator(),
-        approval_policy=components.approval_policy,
-        observer=observer,
-        evaluator=DefaultCandidateEvaluator(),
-        stop_condition=BoundedStopCondition(config.timeout_seconds),
-        subagent_router=components.subagent_router,
-        hooks=(NoopOrchestrationHook(), AuditHook(audit_middleware)),
-        middleware=(audit_middleware,),
-        tool_result_processor=RetrievalResultProcessor(evidence_tools),
-    )
-    runtime = build_graph_runtime()
 
     @asynccontextmanager
     async def checkpoint_scope():
@@ -212,18 +223,16 @@ async def retrieval_qa_agent(config: RetrievalQAConfig, builder: Builder):
         event_token = observer.begin()
         try:
             async with checkpoint_scope() as checkpointer:
-                runner = RetrievalQARunner(
-                    model,
-                    tools,
-                    prompt,
-                    evidence_tools=evidence_tools,
-                    components=components,
-                    runtime=runtime,
-                    checkpointer=checkpointer,
-                    max_tool_calls=config.max_tool_calls,
-                    max_model_calls=config.max_model_calls,
-                    timeout_seconds=config.timeout_seconds,
-                )
+                instructions = config.decision_instructions
+                if config.active_version_id is not None:
+                    if config.active_snapshot_root is None or config.promotion_record_path is None:
+                        raise ValueError("active_version_id requires active_snapshot_root and promotion_record_path")
+                    instructions = load_promoted_instructions(
+                        config.active_snapshot_root, config.active_version_id, config.promotion_record_path
+                    )
+                elif config.active_snapshot_root is not None:
+                    _, instructions = load_active_instructions(Path(config.active_snapshot_root).expanduser())
+                runner = build_runner(instructions, observer=observer, checkpointer=checkpointer)
                 with agent_scope("robotics_retrieval_qa") as lifecycle:
                     result = await runner.run(actual_question, session_id=session_id)
                 event_counts = observer.snapshot()

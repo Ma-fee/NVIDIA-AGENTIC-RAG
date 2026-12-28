@@ -84,22 +84,11 @@ class StateStore:
                 state.decisions.append(MetaDecision.model_validate(payload))
                 state.iteration += 1
                 state.next_step = state.decisions[-1].action
-                state.remaining_budget = Budget(
-                    model_calls=max(
-                        0, state.remaining_budget.model_calls - state.decisions[-1].budget_request.model_calls
-                    ),
-                    web_calls=max(0, state.remaining_budget.web_calls - state.decisions[-1].budget_request.web_calls),
-                    retrieval_calls=max(
-                        0, state.remaining_budget.retrieval_calls - state.decisions[-1].budget_request.retrieval_calls
-                    ),
-                    target_code_changes=max(
-                        0,
-                        state.remaining_budget.target_code_changes
-                        - state.decisions[-1].budget_request.target_code_changes,
-                    ),
-                )
             elif event.event_type == "research_recorded":
-                ResearchBrief.model_validate(payload)
+                brief = ResearchBrief.model_validate(payload)
+                state.remaining_budget = state.remaining_budget.model_copy(
+                    update={"web_calls": max(0, state.remaining_budget.web_calls - brief.tool_calls)}
+                )
                 state.artifacts["research"] = event.artifact_id
             elif event.event_type == "candidate_recorded":
                 state.artifacts["candidate"] = event.artifact_id
@@ -107,9 +96,28 @@ class StateStore:
                 if payload.get("surface") == "retrieval-qa":
                     report = CandidateTrialReport.model_validate(payload)
                     state.last_experiment_outcome = report.outcome
+                    state.remaining_budget = Budget(
+                        model_calls=max(
+                            0,
+                            state.remaining_budget.model_calls
+                            - report.baseline_model_calls
+                            - report.candidate_model_calls,
+                        ),
+                        web_calls=state.remaining_budget.web_calls,
+                        retrieval_calls=max(
+                            0,
+                            state.remaining_budget.retrieval_calls
+                            - report.baseline_tool_calls
+                            - report.candidate_tool_calls,
+                        ),
+                        target_code_changes=state.remaining_budget.target_code_changes,
+                    )
                 else:
                     report = ExperimentReport.model_validate(payload)
                     state.last_experiment_outcome = report.outcome
+                    state.remaining_budget = state.remaining_budget.model_copy(
+                        update={"retrieval_calls": max(0, state.remaining_budget.retrieval_calls - len(report.results))}
+                    )
                 state.artifacts["experiment"] = event.artifact_id
             elif event.event_type == "promotion_recorded":
                 decision = PromotionDecision.model_validate(payload)
@@ -122,6 +130,10 @@ class StateStore:
             elif event.event_type == "case_consolidated":
                 state.status = "consolidated"
         return state
+
+    def controller_view(self) -> dict[str, Any]:
+        """Exclude private release review metrics from model-facing state."""
+        return self.snapshot().model_dump(mode="json", exclude={"promotion_decisions"})
 
     def append(
         self, event_type: str, artifact_type: str, artifact_id: str, summary: str, payload: dict[str, Any]
@@ -206,6 +218,21 @@ class StateStore:
             summary,
             report.model_dump(mode="json"),
         )
+
+    def read_candidate_trial(self, trial_id: str) -> CandidateTrialReport:
+        reports = [
+            event
+            for event in self._events()
+            if event.event_type == "experiment_recorded"
+            and event.artifact_type == "CandidateTrialReport"
+            and event.artifact_id == trial_id
+        ]
+        if len(reports) != 1:
+            raise WorkbenchError("candidate trial record was not found uniquely")
+        report = CandidateTrialReport.model_validate(reports[0].payload)
+        if report.case_id != self.case_id or report.dataset_id == "unregistered":
+            raise WorkbenchError("candidate trial is not registered for this case")
+        return report
 
     def record_promotion(self, decision: PromotionDecision, artifact_id: str = "promotion_decision") -> None:
         self.append(

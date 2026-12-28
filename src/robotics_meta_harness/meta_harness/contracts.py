@@ -421,6 +421,8 @@ class CandidateInstructionDraft(Artifact):
 
 class CandidateTrialReport(Artifact):
     case_id: CaseId
+    experiment_id: Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")] = "unregistered"
+    dataset_id: Annotated[str, StringConstraints(min_length=1, max_length=200)] = "unregistered"
     candidate_id: Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")]
     candidate_version_id: Annotated[str, StringConstraints(min_length=1, max_length=100)] = "unmaterialized"
     parent_version: Annotated[str, StringConstraints(min_length=1, max_length=100)]
@@ -439,6 +441,10 @@ class CandidateTrialReport(Artifact):
     constraints_satisfied: bool
     outcome: Literal["improved", "no_improvement", "inconclusive"]
     decision_instructions_sha256: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+    baseline_tool_calls: int = Field(default=0, ge=0)
+    candidate_tool_calls: int = Field(default=0, ge=0)
+    baseline_model_calls: int = Field(default=0, ge=0)
+    candidate_model_calls: int = Field(default=0, ge=0)
     scope_limits: list[Text] = Field(min_length=1, max_length=8)
 
 

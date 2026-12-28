@@ -36,6 +36,7 @@ functions:
     max_tool_calls: 5
     max_model_calls: 8
     timeout_seconds: 120
+    active_snapshot_root: ${ROBOTICS_EVOLUTION_ROOT:-artifacts_out_meta}
 
 workflow:
   _type: retrieval_qa_workflow

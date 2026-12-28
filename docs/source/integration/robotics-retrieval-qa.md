@@ -34,8 +34,13 @@ and model output.** Treat it as sensitive, restrict access and retention, and do
 returns the trace to its caller; it does not persist it or provide redaction. No automatic candidate promotion occurs.
 
 `decision_instructions` on `retrieval_qa_agent` is an optional instruction field for controlled experiments, appended
-to the fixed base prompt. The default remains `<EVOLVE>`. A host may explicitly load a promoted immutable snapshot by
-setting all three fields below:
+to the fixed base prompt. The CLI profile sets `active_snapshot_root` to `ROBOTICS_EVOLUTION_ROOT` (default
+`artifacts_out_meta`) and reads the host-owned `active/current.json` at the start of each QA request. A missing pointer
+selects `<EVOLVE>`. A host rollback moves the pointer to the verified parent; the next request sees the parent without
+restarting the agent. See [Meta Harness configuration](robotics-meta-harness-config.md) for the host review process.
+
+For offline inspection only, a host may instead pin an immutable promoted snapshot by setting all three fields below.
+A pinned version does not follow the managed pointer and should not serve rollback-aware traffic:
 
 ```yaml
 active_snapshot_root: artifacts_out_meta/case-1/artifacts

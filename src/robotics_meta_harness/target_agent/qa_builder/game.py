@@ -59,6 +59,7 @@ class AdversarialGameResult(BaseModel):
     turns: list[GameTurn]
     accepted_samples: list[dict[str, Any]]
     rejected_attempts: list[str] = Field(default_factory=list, max_length=100)
+    rejected_questions: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
     rounds: int = Field(ge=0)
 
 
@@ -229,12 +230,15 @@ class AdversarialQAGame:
         turns: list[GameTurn] = []
         accepted: list[dict[str, Any]] = []
         rejected_attempts: list[str] = []
+        rejected_questions: list[dict[str, Any]] = []
         follow_ups = 0
+        follow_up = None
         for turn_id in range(1, self.max_rounds + 1):
             challenge_result = await self.qa_builder.run(
-                self._challenge_request(topic, turns),
+                self._challenge_request(topic, follow_up),
                 session_id=f"{session_id}-challenge-{turn_id}" if session_id else None,
             )
+            follow_up = None
             challenge = self._parse_challenge(challenge_result)
             if challenge is None:
                 result_payload = challenge_result.get("result")
@@ -257,6 +261,14 @@ class AdversarialQAGame:
                 rejected_attempts.append(
                     f"round {turn_id}: judgment {judge_result.get('termination_reason', 'invalid_output')}"
                 )
+                rejected_questions.append(
+                    {
+                        "round": turn_id,
+                        "question": challenge.question,
+                        "reference_chunk_ids": challenge.reference_chunk_ids,
+                        "reason": "invalid_judgment",
+                    }
+                )
                 continue
             turn = GameTurn(
                 turn_id=turn_id,
@@ -270,49 +282,69 @@ class AdversarialQAGame:
                 judge=judge,
             )
             turns.append(turn)
-            if judge.accepted and response.get("status") == "answered":
-                observed_ids = set(turn.observed_chunk_ids)
-                cited_ids = set(turn.citations)
-                reference_ids = sorted(set(challenge.reference_chunk_ids) & observed_ids & cited_ids)
-                citation_valid = cited_ids <= observed_ids
-                if reference_ids and citation_valid:
-                    accepted.append(
-                        {
-                            "qid": f"qa-{len(accepted) + 1:06d}",
-                            "question": challenge.question,
-                            "answer": turn.answer,
-                            "evidence_chunk_ids": reference_ids,
-                        }
-                    )
-            elif judge.needs_follow_up and follow_ups < self.max_follow_ups:
-                follow_ups += 1
+            observed_ids = set(turn.observed_chunk_ids)
+            cited_ids = set(turn.citations)
+            reference_ids = sorted(set(challenge.reference_chunk_ids) & observed_ids & cited_ids)
+            if turn.retrieval_status != "answered":
+                reason = "not_answered"
+            elif not cited_ids <= observed_ids:
+                reason = "unobserved_citation"
+            elif not reference_ids:
+                reason = (
+                    "reference_not_cited"
+                    if set(challenge.reference_chunk_ids) & observed_ids
+                    else "reference_not_observed"
+                )
+            elif not judge.accepted:
+                reason = "judge_rejected"
+            else:
+                reason = None
+            if reason is None:
+                accepted.append(
+                    {
+                        "qid": f"qa-{len(accepted) + 1:06d}",
+                        "question": challenge.question,
+                        "answer": turn.answer,
+                        "evidence_chunk_ids": reference_ids,
+                    }
+                )
+            else:
+                rejected_questions.append(
+                    {
+                        "round": turn_id,
+                        "question": challenge.question,
+                        "reference_chunk_ids": challenge.reference_chunk_ids,
+                        "reason": reason,
+                    }
+                )
+                if judge.needs_follow_up and follow_ups < self.max_follow_ups and turn_id < self.max_rounds:
+                    follow_ups += 1
+                    follow_up = {"question": challenge.question, "reason": reason, "judge_feedback": judge.reason}
             if len(accepted) >= self.target_samples:
                 break
         if self.output_directory is not None:
-            write_dataset(Path(self.output_directory), accepted)
+            write_dataset(Path(self.output_directory), accepted, rejected_questions)
         return AdversarialGameResult(
             status="target_reached" if len(accepted) >= self.target_samples else "review_incomplete",
             turns=turns,
             accepted_samples=accepted,
             rejected_attempts=rejected_attempts,
+            rejected_questions=rejected_questions,
             rounds=len(turns) + len(rejected_attempts),
         )
 
     @staticmethod
-    def _challenge_request(topic: str, turns: list[GameTurn]) -> str:
-        prior = [
-            {"question": turn.challenge.question, "reason": turn.judge.reason, "accepted": turn.judge.accepted}
-            for turn in turns[-5:]
-        ]
+    def _challenge_request(topic: str, follow_up: dict[str, str] | None) -> str:
         return json.dumps(
             {
                 "mode": "challenge",
                 "topic": topic,
-                "prior_turns": prior,
+                "follow_up": follow_up,
                 "instructions": (
                     "Search the curated document store first. Produce one difficult but answerable question. "
                     "Declare the chunk IDs that should support the answer before Retrieval QA sees the question. "
-                    "Do not copy chunk text into the JSON response."
+                    "When follow_up is present, revise the previous question in light of the failure without "
+                    "giving away its answer. Do not copy chunk text into the JSON response."
                 ),
             },
             ensure_ascii=False,

@@ -8,6 +8,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -22,24 +23,37 @@ def output_directory(base_directory: str | Path, session_id: str | None) -> Path
     return path
 
 
-def write_dataset(directory: Path, questions: list[dict[str, Any]]) -> None:
-    """Write the accepted candidates currently stored in LangGraph state."""
+def write_dataset(
+    directory: Path,
+    questions: list[dict[str, Any]],
+    rejected_questions: list[dict[str, Any]] | None = None,
+) -> None:
+    """Write accepted QA and separately retain rejected questions with declared evidence."""
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     topics_path = directory / "topics.tsv"
     qrels_path = directory / "qrels.txt"
     dataset_path = directory / "dataset.json"
 
-    with topics_path.open("w", encoding="utf-8", newline="") as handle:
+    def open_output(path: Path, *, newline: str | None = None):
+        if rejected_questions is None:  # Existing checkpoint-backed Builder output behavior.
+            return path.open("w", encoding="utf-8", newline=newline)
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        return os.fdopen(descriptor, "w", encoding="utf-8", newline=newline)
+
+    if rejected_questions is not None and directory.is_symlink():
+        raise ValueError("game output directory cannot be a symlink")
+    with open_output(topics_path, newline="") as handle:
         writer = csv.writer(handle, delimiter="\t", lineterminator="\n", quoting=csv.QUOTE_MINIMAL)
         writer.writerow(("qid", "question", "answer"))
         for row in questions:
             writer.writerow((row["qid"], row["question"], row["answer"]))
 
-    with qrels_path.open("w", encoding="utf-8") as handle:
+    with open_output(qrels_path) as handle:
         for row in questions:
             for chunk_id in row["evidence_chunk_ids"]:
                 handle.write(f"{row['qid']} Q0 {chunk_id} 1\n")
 
+    rejected_path = directory / "rejected_questions.json"
     metadata = {
         "schema_version": 1,
         "status": "pending_review",
@@ -47,6 +61,11 @@ def write_dataset(directory: Path, questions: list[dict[str, Any]]) -> None:
         "topics": "topics.tsv",
         "qrels": "qrels.txt",
     }
-    with dataset_path.open("w", encoding="utf-8") as handle:
+    if rejected_questions is not None:
+        with open_output(rejected_path) as handle:
+            json.dump(rejected_questions, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+        metadata.update(rejected_sample_count=len(rejected_questions), rejected_questions=rejected_path.name)
+    with open_output(dataset_path) as handle:
         json.dump(metadata, handle, ensure_ascii=False, indent=2)
         handle.write("\n")

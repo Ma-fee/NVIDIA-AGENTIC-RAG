@@ -57,6 +57,13 @@ class MetaHarnessConfig(FunctionBaseConfig, name="meta_harness"):
     )
     retrieval_url: str = Field(default="http://127.0.0.1:8765")
     qa_tool_group: FunctionGroupRef = Field(default="robotics_chunk_tools")
+    reviewed_datasets: dict[str, str] = Field(
+        default_factory=dict,
+        description="Host controlled experiment_id to immutable reviewed QA dataset JSON path mapping",
+    )
+    approved_trial_versions: dict[str, str] = Field(
+        default_factory=dict, description="Host approved experiment_id to exact candidate snapshot ID mapping"
+    )
     default_budget: Budget = Field(default_factory=lambda: Budget(model_calls=12, web_calls=4, retrieval_calls=12))
     recursion_limit: int = Field(default=100, ge=8, le=300)
     max_input_bytes: int = Field(default=32 * 1024 * 1024, ge=1024, le=64 * 1024 * 1024)
@@ -143,7 +150,7 @@ async def meta_harness(config: MetaHarnessConfig, builder: Builder):
                     "public_ticket": bool(payload.get("approve_public_ticket")),
                     "share_code": bool(payload.get("approve_share_code")),
                     "diagnostic_experiment": bool(payload.get("approve_diagnostic_experiment")),
-                    "candidate_trial": bool(payload.get("approve_candidate_trial")),
+                    "candidate_trial": payload.get("approve_candidate_trial") is True,
                     "publish_candidate": bool(payload.get("approve_publish_candidate")),
                 }
                 collaboration_root = case_root / "workspace"
@@ -176,7 +183,9 @@ async def meta_harness(config: MetaHarnessConfig, builder: Builder):
                     search=search,
                     contents=contents,
                     web_provider=config.web_provider,
-                    evolution_root=case_root / "artifacts",
+                    evolution_root=evolution_root,
+                    reviewed_datasets=config.reviewed_datasets,
+                    approved_trial_versions=config.approved_trial_versions,
                     approvals=approvals,
                     registered_research_tools=public_research_tools,
                 )
@@ -245,7 +254,7 @@ async def meta_harness(config: MetaHarnessConfig, builder: Builder):
                     "workspace_root": str(workspace_root),
                     "approvals": approvals,
                     "budget": config.default_budget.model_dump(),
-                    "state": store.snapshot().model_dump(mode="json"),
+                    "state": store.controller_view(),
                 }
                 result = await agent.run(json.dumps(request_context, ensure_ascii=False))
                 if result.get("status") == "completed":

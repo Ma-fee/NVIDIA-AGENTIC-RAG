@@ -22,7 +22,8 @@ from ..targets.workspace import TargetExcerpt
 
 SYSTEM = """You are the V1 Harness Builder for a robotics document retrieval QA agent. Generate exactly one
 minimal, falsifiable CandidatePlan from the supplied eligible EvolutionHypothesis and approved target snapshot.
-The only editable component is retrieval_qa.decision_instructions, whose <EVOLVE> placeholder must be replaced.
+The only editable component is retrieval_qa.decision_instructions. Write a full replacement of the currently active
+instructions, retaining behavior unrelated to the hypothesis. Do not include the <EVOLVE> placeholder.
 Record the source hypothesis, parent version, expected fixes, expected regressions, expected metric deltas,
 regression risks, and explicit rejection conditions. Do not change tools, tool schemas, evaluator rules, labels,
 budgets, model selection, release configuration, or target source code. Do not invent evidence or cases: expected
@@ -37,6 +38,7 @@ async def build_candidate_from_hypothesis(
     model: BaseChatModel | None,
     *,
     parent_version: str = "placeholder-0",
+    baseline_instructions: str = EVOLUTION_PLACEHOLDER,
     role_prompt: str | None = None,
 ) -> CandidatePlan:
     """Generate one V1 candidate from an eligible evolution hypothesis."""
@@ -50,6 +52,7 @@ async def build_candidate_from_hypothesis(
         "hypothesis": hypothesis.model_dump(mode="json"),
         "allowed_target_symbols": [excerpt.symbol for excerpt in excerpts],
         "parent_version": parent_version,
+        "active_decision_instructions": baseline_instructions,
         "constraints": {
             "target_component": "retrieval_qa.decision_instructions",
             "replace_placeholder": EVOLUTION_PLACEHOLDER,

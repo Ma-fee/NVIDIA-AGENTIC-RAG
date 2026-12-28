@@ -33,6 +33,8 @@ def build_capability_tools(
     contents,
     web_provider: str,
     evolution_root: Path,
+    reviewed_datasets: dict[str, str],
+    approved_trial_versions: dict[str, str],
     approvals: dict[str, bool],
     registered_research_tools: list[BaseTool],
 ) -> list[BaseTool]:
@@ -40,11 +42,20 @@ def build_capability_tools(
     return [
         *memory_tools(state_store),
         *diagnosis_tools(state_store),
-        *planning_tools(target_context, llm, approvals, state_store, evolution_root),
+        *planning_tools(target_context, research_model, approvals, state_store, evolution_root),
         *registered_research_tools,
         *experiment_tools(state_store, retrieval_url, approvals),
-        *snapshot_tools(evolution_root),
-        *trial_tools(state_store, evolution_root, builder, llm, tool_group, approvals),
-        *promotion_tools(state_store, approvals, evolution_root),
+        *snapshot_tools(evolution_root, case_id=state_store.case_id),
+        *trial_tools(
+            state_store,
+            evolution_root,
+            builder,
+            llm,
+            tool_group,
+            reviewed_datasets,
+            approvals,
+            approved_versions=approved_trial_versions,
+        ),
+        *promotion_tools(state_store),
         *governance_tools(state_store),
     ]

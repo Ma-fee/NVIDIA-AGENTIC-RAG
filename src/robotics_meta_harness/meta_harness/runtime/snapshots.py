@@ -24,45 +24,71 @@ def _snapshot_dir(root: Path, version_id: str) -> Path:
     if not version_id or "/" in version_id or "\\" in version_id or version_id in {".", ".."}:
         raise WorkbenchError("invalid snapshot version id")
     candidates = _root(root) / "candidates"
-    matches = [path for path in candidates.glob("*/manifest.json") if path.is_file() and not path.is_symlink()]
-    for manifest_path in matches:
+    if candidates.is_symlink():
+        raise WorkbenchError("candidate directory cannot be a symlink")
+    matches = []
+    for manifest_path in candidates.glob("*/manifest.json"):
+        if manifest_path.parent.is_symlink() or manifest_path.is_symlink() or not manifest_path.is_file():
+            continue
         try:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise WorkbenchError("snapshot manifest cannot be read") from exc
         if manifest.get("version_id") == version_id:
-            return manifest_path.parent
-    raise WorkbenchError("snapshot version was not found")
+            matches.append(manifest_path.parent)
+    if len(matches) != 1:
+        raise WorkbenchError("snapshot version was not found uniquely")
+    return matches[0]
 
 
 def read_snapshot(root: Path, version_id: str) -> dict[str, Any]:
     directory = _snapshot_dir(root, version_id)
+    for filename in ("manifest.json", "candidate_plan.json", "decision_instructions.txt"):
+        path = directory / filename
+        if path.is_symlink() or not path.is_file():
+            raise WorkbenchError("snapshot file must be a regular file")
     try:
         manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
         plan = json.loads((directory / "candidate_plan.json").read_text(encoding="utf-8"))
         instructions = (directory / "decision_instructions.txt").read_text(encoding="utf-8").rstrip("\n")
     except (OSError, ValueError) as exc:
         raise WorkbenchError("snapshot files are invalid") from exc
-    if manifest.get("version_kind") != "file_snapshot":
+    if (
+        manifest.get("version_kind") != "file_snapshot"
+        or manifest.get("component") != "retrieval_qa.decision_instructions"
+        or manifest.get("status") != "pending_review"
+    ):
         raise WorkbenchError("unsupported snapshot version kind")
     if hashlib.sha256(instructions.encode()).hexdigest() != manifest.get("decision_instructions_sha256"):
         raise WorkbenchError("snapshot instructions hash mismatch")
     plan_json = json.dumps(plan, indent=2, ensure_ascii=False) + "\n"
     if hashlib.sha256(plan_json.encode()).hexdigest() != manifest.get("candidate_plan_sha256"):
         raise WorkbenchError("snapshot plan hash mismatch")
+    hashes = f"{manifest['decision_instructions_sha256']}:{manifest['candidate_plan_sha256']}"
+    digest = hashlib.sha256(hashes.encode()).hexdigest()
+    if digest != manifest.get("snapshot_sha256") or version_id != f"snapshot-{digest[:16]}":
+        raise WorkbenchError("snapshot version hash mismatch")
+    if plan.get("parent_version") != manifest.get("parent_version"):
+        raise WorkbenchError("snapshot plan lineage mismatch")
     return {"manifest": manifest, "candidate_plan": plan, "decision_instructions": instructions}
 
 
-def list_snapshots(root: Path) -> list[dict[str, Any]]:
+def list_snapshots(root: Path, *, case_id: str | None = None) -> list[dict[str, Any]]:
     candidates = _root(root) / "candidates"
     result = []
+    if candidates.is_symlink():
+        raise WorkbenchError("candidate directory cannot be a symlink")
     for manifest_path in sorted(candidates.glob("*/manifest.json")):
-        if manifest_path.is_symlink() or not manifest_path.is_file():
+        if manifest_path.parent.is_symlink() or manifest_path.is_symlink() or not manifest_path.is_file():
             continue
         try:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise WorkbenchError("snapshot manifest cannot be read") from exc
+        if case_id is not None:
+            version = str(manifest.get("version_id", ""))
+            if manifest_path.parent.name != f"candidate-{case_id}-{version.removeprefix('snapshot-')}":
+                continue
         result.append(
             {
                 "version_id": manifest.get("version_id"),
