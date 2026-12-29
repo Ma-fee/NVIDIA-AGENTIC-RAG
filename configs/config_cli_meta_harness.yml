@@ -1,94 +1,57 @@
-# Meta Harness workflow: one controlled evolution step per invocation.
+# Host-owned configuration. Never copy this file with resolved secrets into a candidate.
 general:
   use_uvloop: true
-  telemetry:
-    logging:
-      console:
-        _type: console
-        level: INFO
 
 llms:
-  deepseek_chat:
+  meta_coding:
     _type: openai
-    model_name: ${DEEPSEEK_MODEL:-deepseek-flash}
-    base_url: https://api.deepseek.com/v1
-    api_key: ${DEEPSEEK_API_KEY}
-    temperature: 0.2
-    max_tokens: 8192
-    max_retries: 2
-    extra_body:
-      thinking:
-        type: disabled
-
-function_groups:
-  robotics_chunk_tools:
-    _type: robotics_chunk_tools
-    retrieval_url: ${ROBOTICS_RETRIEVAL_URL:-http://127.0.0.1:8765}
-    timeout_seconds: 90
-    default_top_k: 8
-    section_page_size: 12
-    max_content_chars: 12000
+    model_name: ${META_MODEL}
+    base_url: ${META_BASE_URL:-https://api.openai.com/v1}
+    api_key: ${META_API_KEY}
+    # The relay advertises Chat Completions. Its effective context cap is not published;
+    # this profile controls local compaction only and does not increase provider limits.
+    use_responses_api: false
+    reasoning_effort: high
+    profile:
+      max_input_tokens: 262144
+    max_tokens: 32768
+    request_timeout: 180
+  independent_judge:
+    _type: openai
+    model_name: ${JUDGE_MODEL}
+    base_url: ${JUDGE_BASE_URL:-https://api.openai.com/v1}
+    api_key: ${JUDGE_API_KEY}
+    request_timeout: 180
 
 functions:
-  meta_web_search:
-    _type: tavily_web_search
-    max_results: 5
-    advanced_search: true
-    include_answer: "false"
-    max_content_length: 600
-
-  meta_web_contents:
-    _type: tavily_web_contents
-    max_content_length: 12000
-    extract_depth: advanced
-
   meta_harness:
     _type: meta_harness
-    llm: deepseek_chat
-    web_search: meta_web_search
-    web_contents: meta_web_contents
-    web_provider: tavily
-    evolution_root: ${ROBOTICS_EVOLUTION_ROOT:-artifacts_out_meta}
-    reviewed_datasets: {} # host-provided experiment ID -> reviewed JSON file
-    approved_trial_versions: {} # host-approved experiment ID -> exact candidate snapshot ID
-    # Agent composition is configurable here. Each role can override its model,
-    # prompt, skills, NAT tools, function groups, filesystem tools and budgets.
-    agents:
-      controller:
-        model: deepseek_chat
-        prompt_file: src/robotics_meta_harness/meta_harness/prompts/controller.j2
-        runtime_tools: []
-        filesystem:
-          enabled: true
-          tools: [ls, read_file, write_file, edit_file, glob, grep]
-        max_tool_calls: 100
-        max_model_calls: 100
-        timeout_seconds: 300
-      diagnostician:
-        model: deepseek_chat
-        prompt_file: src/robotics_meta_harness/meta_harness/prompts/diagnostician.j2
-        filesystem:
-          enabled: true
-          tools: [ls, read_file, glob, grep]
-        max_tool_calls: 8
-        max_model_calls: 12
-        timeout_seconds: 180
-      researcher:
-        model: deepseek_chat
-        prompt_file: src/robotics_meta_harness/meta_harness/prompts/researcher.j2
-        runtime_tools: [research_public_ticket]
-        max_tool_calls: 8
-        max_model_calls: 12
-        timeout_seconds: 180
-      builder:
-        model: deepseek_chat
-        prompt_file: src/robotics_meta_harness/meta_harness/prompts/builder.j2
-        filesystem:
-          enabled: true
-          tools: [ls, read_file, write_file, edit_file, glob, grep]
-        max_tool_calls: 8
-        max_model_calls: 12
-        timeout_seconds: 180
+    llm: meta_coding
+    repository: ${META_REPOSITORY:-.}
+    baseline_ref: ${META_BASELINE_REF:-HEAD}
+    sessions_root: ${META_SESSIONS_ROOT:-artifacts_out_meta/coding}
+    recursion_limit: 1000
+    sandbox:
+      # Start sandbox_service separately. Default socket: /tmp/robotics-sandbox-<uid>/control.sock.
+      # service_socket: /private/short-pool-root/control.sock
+      # META_SANDBOX_SOCKET can override the default without a YAML path change.
+      command_timeout: 300
+      max_snapshot_bytes: 268435456
+    target:
+      model: ${TARGET_MODEL}
+      base_url: ${TARGET_BASE_URL}
+      api_key: ${TARGET_API_KEY}
+      retrieval_url: ${ROBOTICS_RETRIEVAL_URL:-http://127.0.0.1:8765}
+      request_timeout: 90
+    evaluation:
+      development_dataset: ${META_DEVELOPMENT_DATASET}
+      holdout_dataset: ${META_HOLDOUT_DATASET}
+      judge_llm: independent_judge
+      command: python -m robotics_meta_harness.target_agent.retrieval_qa.cli
+      case_timeout: 600
+      minimum_improvement: 0.0
+    skills: []
+    memory: []
 
 workflow:
   _type: meta_harness_workflow

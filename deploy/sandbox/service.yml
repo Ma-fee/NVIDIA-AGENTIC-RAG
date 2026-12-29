@@ -1,0 +1,13 @@
+# Trusted local service policy. No model credentials, datasets or serving configuration here.
+# root defaults to /tmp/robotics-sandbox-<uid>; use a short, private local path if overriding.
+image: robotics-sandbox-runtime:local
+coding_workers: 1
+evaluation_workers: 1
+cpus: 2
+memory_mb: 8192
+max_processes: 256
+max_file_bytes: 134217728
+max_snapshot_bytes: 268435456
+max_command_seconds: 3600
+proxy_timeout: 180
+tmpfs_mb: 256

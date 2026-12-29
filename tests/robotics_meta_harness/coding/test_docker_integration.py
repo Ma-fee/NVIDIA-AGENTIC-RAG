@@ -1,0 +1,124 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Opt-in real Docker + persistent sandbox-service integration. Requires daemon access."""
+
+import io
+import shlex
+import shutil
+import subprocess
+import tarfile
+import tempfile
+from pathlib import Path
+
+import pytest
+
+from robotics_meta_harness.meta_harness.config import SandboxConfig
+from robotics_meta_harness.meta_harness.config import TargetAccess
+from robotics_meta_harness.meta_harness.sandbox import CandidateSandbox
+from robotics_meta_harness.sandbox_service.config import PoolConfig
+from robotics_meta_harness.sandbox_service.pool import WorkerPool
+
+from .test_boundaries import archive
+
+
+@pytest.mark.integration
+def test_real_docker_service_reuses_containers_and_isolates_reset_state(tmp_path):
+    docker = shutil.which("docker")
+    if docker is None:
+        pytest.skip("Docker CLI is unavailable")
+    probe = subprocess.run([docker, "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    if probe.returncode:
+        pytest.skip("Docker daemon is not accessible from this process; real container isolation not validated")
+    image = "robotics-sandbox-test:local"
+    build = subprocess.run(
+        [docker, "build", "--target", "worker", "--file", "deploy/sandbox/Dockerfile", "-t", image, "."],
+        capture_output=True,
+        timeout=300,
+        check=False,
+    )
+    if build.returncode:
+        pytest.skip("minimal sandbox test image could not be built in this environment")
+
+    with tempfile_directory() as root:
+        pool = WorkerPool(PoolConfig(root=str(root), image=image))
+        try:
+            names = [slot["container"] for slot in pool.state["workers"]]
+            created = [
+                subprocess.check_output([docker, "inspect", "--format", "{{.Id}}", name], text=True).strip()
+                for name in names
+            ]
+            assert len(set(created)) == 2
+            config = SandboxConfig(service_socket=str(root / "control.sock"))
+            target = TargetAccess(model="pinned-test-model", base_url="http://127.0.0.1:9/v1")
+            coding = CandidateSandbox(tmp_path / "coding", archive(), config, target=target)
+            worker_id = coding.runtime_identity["worker_id"]
+            try:
+                process_check = (
+                    "import os,pathlib; "
+                    "exclude={str(os.getpid()),str(os.getppid())}; "
+                    "assert any(p.name not in exclude and b'sleep-probe' in p.joinpath('cmdline').read_bytes() "
+                    "for p in pathlib.Path('/proc').glob('[0-9]*'))"
+                )
+                script = (
+                    "import os,pathlib; "
+                    "pathlib.Path('candidate.txt').write_text('retained'); "
+                    "try: open('/data/lease.json').read(); raise AssertionError('read lease')\n"
+                    "except PermissionError: pass\n"
+                    "assert not os.path.exists('/run/docker.sock'); "
+                    "print(os.geteuid(), os.environ.get('OPENAI_API_KEY'))"
+                )
+                assert coding.execute("python -c " + shlex.quote(script)).exit_code == 0
+                assert coding.execute("test ! -r /data/lease.json").exit_code == 0
+                assert coding.execute("touch /usr/candidate-write").exit_code != 0
+                # A background process survives across commands but cannot survive evaluation reset.
+                background = "python -c 'import time; time.sleep(300)' sleep-probe & echo started"
+                assert coding.execute(background).exit_code == 0
+                assert coding.execute("python -c " + shlex.quote(process_check)).exit_code == 0
+            finally:
+                coding.close()
+
+            resumed = CandidateSandbox(tmp_path / "coding", archive(), config, target=target, resume=True)
+            try:
+                assert resumed.runtime_identity["worker_id"] == worker_id
+                assert resumed.id == coding.id
+                assert resumed.execute("cat candidate.txt").output.strip() == "retained"
+                assert resumed.execute("python -c " + shlex.quote(process_check)).exit_code == 0
+                with tarfile.open(fileobj=io.BytesIO(resumed.snapshot())) as frozen:
+                    assert "candidate.txt" in frozen.getnames()
+                    assert not any(".git" in Path(name).parts for name in frozen.getnames())
+            finally:
+                resumed.close()
+
+            evaluator = CandidateSandbox(tmp_path / "eval-one", archive(), config, role="evaluation")
+            assert evaluator.runtime_identity["worker_id"] == worker_id
+            assert evaluator.execute("touch dirty-state").exit_code == 0
+            assert evaluator.execute("python -c 'import time; time.sleep(300)' sleep-probe &").exit_code == 0
+            evaluator.close()
+            clean = CandidateSandbox(tmp_path / "eval-two", archive(), config, role="evaluation")
+            try:
+                assert clean.runtime_identity["worker_id"] == worker_id
+                assert clean.execute("test ! -e dirty-state").exit_code == 0
+                assert clean.execute("python -c " + shlex.quote(process_check)).exit_code != 0
+            finally:
+                clean.close()
+            still_running = [
+                subprocess.check_output([docker, "inspect", "--format", "{{.Id}}", name], text=True).strip()
+                for name in names
+            ]
+            assert still_running == created
+        finally:
+            pool.close(destroy=True)
+
+
+class tempfile_directory:
+    """Short service root helper independent of pytest's often-long tmp_path basename."""
+
+    def __init__(self):
+        self.value = tempfile.TemporaryDirectory(prefix="sb-real-")
+
+    def __enter__(self):
+        return Path(self.value.name)
+
+    def __exit__(self, *args):
+        self.value.cleanup()

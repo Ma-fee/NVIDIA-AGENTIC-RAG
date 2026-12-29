@@ -1,0 +1,35 @@
+# Target configuration; independently runnable, editable in candidate checkouts.
+# Evaluation substitutes only the endpoint/credential/model via an external pinned gateway.
+general:
+  use_uvloop: true
+
+llms:
+  target_model:
+    _type: openai
+    model_name: ${TARGET_MODEL}
+    base_url: ${OPENAI_BASE_URL}
+    api_key: ${OPENAI_API_KEY}
+    request_timeout: 90
+    # Native model parameters belong here; do not inherit Meta model settings.
+
+function_groups:
+  robotics_chunk_tools:
+    _type: robotics_chunk_tools
+    retrieval_url: ${ROBOTICS_RETRIEVAL_URL:-http://127.0.0.1:8765}
+    timeout_seconds: 90
+    default_top_k: 8
+    section_page_size: 12
+    max_content_chars: 12000
+
+functions:
+  retrieval_qa_agent:
+    _type: retrieval_qa_agent
+    llm: target_model
+    max_tool_calls: null
+    max_model_calls: null
+    timeout_seconds: null
+    recursion_limit: 1000
+    recover_errors: true
+
+workflow:
+  _type: retrieval_qa_workflow

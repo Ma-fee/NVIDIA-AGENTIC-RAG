@@ -4,11 +4,11 @@
 import json
 
 import pytest
-from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.tools import tool
 
 from robotics_meta_harness.harness.agent_loop import AgentLoop
+from robotics_meta_harness.harness.agent_loop import LangGraphRuntime
 from robotics_meta_harness.harness.contracts import BoundedStopCondition
 from robotics_meta_harness.harness.contracts import EmptySkillRegistry
 from robotics_meta_harness.harness.contracts import HarnessComponents
@@ -19,11 +19,6 @@ from robotics_meta_harness.harness.contracts import StaticToolRegistry
 from robotics_meta_harness.harness.contracts import ToolExecutionEnvironment
 from robotics_meta_harness.target_agent.retrieval_qa.runner import RetrievalQARunner
 from robotics_meta_harness.target_agent.retrieval_qa.runner import RetrievalResultProcessor
-from robotics_meta_harness.target_agent.retrieval_qa.runtime import DeepAgentsRuntime
-from robotics_meta_harness.target_agent.retrieval_qa.runtime import LangGraphRuntime
-from robotics_meta_harness.target_agent.retrieval_qa.runtime import build_graph_runtime
-from robotics_meta_harness.target_agent.retrieval_qa.runtime import readonly_skill_permissions
-from robotics_meta_harness.target_agent.retrieval_qa.skills import load_builtin_skills
 
 
 class FakeModel:
@@ -284,29 +279,3 @@ async def test_stop_condition_and_runtime_boundaries_are_available():
     assert (await runner.run("question"))["termination_reason"] == "policy_stop"
     assert BoundedStopCondition(0).should_stop(0, 0, 0) == "timeout"
     assert isinstance(LangGraphRuntime(), LangGraphRuntime)
-    assert isinstance(build_graph_runtime(), LangGraphRuntime)
-    with pytest.raises(ValueError, match="requires the langgraph runtime"):
-        build_graph_runtime("deepagents")
-
-
-def test_deepagents_runtime_compiles_with_progressive_skills_middleware():
-    agent = DeepAgentsRuntime().compile_agent(
-        model=FakeListChatModel(responses=["done"]),
-        tools=[retrieve],
-        system_prompt="Use retrieved evidence.",
-        name="retrieval_qa_skill_test",
-        skill_registry=load_builtin_skills(),
-    )
-    assert "SkillsMiddleware.before_agent" in agent.nodes
-    assert "model" in agent.nodes and "tools" in agent.nodes
-    with pytest.raises(ValueError, match="explicit read-only backend"):
-        DeepAgentsRuntime().compile_agent(
-            model=FakeListChatModel(responses=["done"]),
-            tools=[retrieve],
-            system_prompt="Use retrieved evidence.",
-            name="invalid_skill_backend",
-            skill_sources=["/skills/"],
-        )
-    permissions = readonly_skill_permissions()
-    assert any(item.mode == "deny" and "write" in item.operations for item in permissions)
-    assert all(item.mode == "deny" for item in permissions if item.paths == ["/**"])

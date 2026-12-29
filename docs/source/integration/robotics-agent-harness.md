@@ -3,51 +3,54 @@ SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All
 SPDX-License-Identifier: Apache-2.0
 -->
 
-# Robotics Retrieval QA Agent Harness design
+# Robotics Target and Meta Harness boundaries
 
-The Retrieval QA target agent is built around the project's existing NVIDIA agent stack. NAT owns component
-registration and configuration; LangChain supplies model and tool contracts; LangGraph compiles the target's explicit
-AgentLoop graph; DeepAgents is available for a higher-level tool-using parent or delegated subagents; and NeMo Relay
-provides request tracing. This adds no new Agent framework dependency.
+## Meta: autonomous Coding Agent
 
-The reusable contracts, prompt helpers, and Relay adapters live under `src/robotics_meta_harness/`; this package does
-not import runtime code from `deep_researcher_agent/`. Concrete QA behavior, prompts, retrieval tools, and evidence
-validation live in `target_agent/retrieval_qa/`. Skills remain target supplied data and do not grant tools.
+[The Coding Harness](robotics-meta-research.md) uses stock Deep Agents for native tool calling,
+filesystem/shell tools, context summarization, large-result offload, optional delegation, skills and
+checkpoint-backed sessions. It has no diagnosis/research/build state machine and no default business
+call/iteration budget. A full independent candidate repository is writable in a persistent Docker
+worker leased through the trusted sandbox service; commands and cases do not create containers.
+The Meta model, trusted Judge and Target model are independently configured.
 
-The Meta Controller uses DeepAgents' built-in `ls`, `read_file`, `write_file`, `edit_file`, `glob`, and `grep` tools.
-Its backend is a private filesystem root under the case artifact directory. No shell or execute tool is provided. The
-target repository can be mounted at `/workspace/` only after host approval and is read only. Candidate variants are
-stored as immutable file snapshots with manifests and hashes.
+## Target: independent domain program
 
-| Harness layer | Target interface | Current adapter |
-| --- | --- | --- |
-| Model interface | `ModelClient` | NAT resolves a LangChain chat model; the runner binds the allowlisted tools. |
-| Prompt and context | `PromptContextProvider` | `prompts/agent.j2` plus `decision_instructions`; optional `request_context_template`. |
-| Skills | `SkillRegistry` | Packaged `skills/*/SKILL.md`, listed in the system context and loaded on demand through `load_skill`; `DeepAgentsRuntime` exposes the same package through `SkillsMiddleware`. |
-| Tools and execution | `ToolRegistry`, `ExecutionEnvironment` | NAT configured chunk-tool group plus the bounded `load_skill` tool; immutable allowlist and `ToolExecutionEnvironment`. |
-| Loop and orchestration | `OrchestrationHook`, `StopCondition`, `SubagentRouter`, `GraphRuntime` | `RetrievalQARunner` compiles `model → tools → model` with LangGraph, bounded transitions and hook slots. `DeepAgentsRuntime` exposes `create_deep_agent` for a parent/delegation layer. |
-| State and memory | `SessionState` | `InMemorySessionState` scoped to each invocation; durable checkpointing is an injection point. |
-| Feedback and evaluation | `FeedbackValidator`, `CandidateEvaluator` | Citation membership validation runs in the loop; the reviewed-reference proxy evaluator is used by reviewed Meta Harness trials. |
-| Permission and governance | `ApprovalPolicy` | Host-created tool allowlist and bounded model/tool calls. The model cannot expand it. |
-| Observation and debugging | `Observer` | The NAT adapter aggregates event counts per async request into the NeMo Relay agent scope; event attributes and retrieved text are excluded. The returned full trace remains sensitive. |
+`target_agent/retrieval_qa/` and `target_agent/qa_builder/` retain their domain behavior, evidence
+contracts, prompts and retrieval tools. They can run without Meta. The existing evidence-sensitive
+LangGraph loop is candidate source code, **not the Meta runtime**; Meta may change it along with any
+other candidate implementation. The redundant alternate Target compiler was removed.
 
-The default evaluator's reviewed-reference membership metric is only a proxy. It does not establish semantic support, and
-the component interface does not grant the target agent access to qrels or reference labels. Candidate experiments receive
-reviewed cases only through the separately approved Meta Harness path.
+The Target loop accepts optional external call/time limits and a separate configurable recursion
+ceiling. The Coding Harness candidate profile leaves call/time limits unset. It enables feedback
+for recoverable tool/argument/final-answer errors. Permission denial remains terminal. Explicit
+sampling profiles may still use bounded execution for comparable trials. Structured tool objects
+are serialized without imposing a dictionary-only tool-result protocol.
 
-## Reference articles
+Packaged retrieval skills are discovered and loaded by the Target's own `load_skill` tool. The Meta
+uses stock Deep Agents skills/memory over its own candidate filesystem. Neither grants permissions.
+QA Builder output-count limits do not set tool-call limits, and HTTP timeout is not a task deadline.
 
-These sources informed the component boundaries. The Anthropic article predates the current use of “agent harness” and
-focuses on agent building blocks and workflow patterns; it is included for its runtime and orchestration guidance.
+## Trusted execution and evaluation
 
-- LangChain, [The Anatomy of an Agent Harness](https://www.langchain.com/blog/the-anatomy-of-an-agent-harness), March 10, 2026. Defines a harness as non-model code, configuration and execution logic, and discusses prompts, tools, infrastructure, orchestration, hooks, memory, and verification.
-- OpenAI, [Harness engineering: leveraging Codex in an agent-first world](https://openai.com/index/harness-engineering/), February 11, 2026. Describes repository legibility, tools and abstractions, isolated worktrees, tests, logs, metrics and traces as ways to support agent work and verification.
-- Anthropic, [Building effective agents](https://www.anthropic.com/research/building-effective-agents), December 19, 2024. Covers augmented LLMs, tools and memory, workflow patterns, evaluator-optimizer loops, and the distinction between predefined workflows and model-directed agents.
+The Meta host never imports candidate modules. Development evaluation exports the current candidate
+code and runs it in isolated Target processes on an existing evaluation worker reset from a frozen
+snapshot. Baseline, datasets, Judge, evaluation rules, host configuration and credentials are not mounted
+in the container. All shell/file transfer operations execute inside the worker as a non-root candidate
+UID, not through host-side candidate path traversal. Deep Agents talks only to the sandbox service's
+private client API; it never receives Docker control.
 
-## Scope
+Host-owned evaluation compares reference-citation recall, output contract and independent no-tool
+semantic judgment. Candidate tests are experiments, not trusted acceptance rules. All attempts remain
+in the denominator. Full redacted development traces can be read progressively; holdout is host-only.
+Opening holdout permanently seals that optimization session. No full-code deployment is automatic.
 
-The current Retrieval QA target runs one question at a time. The shared `HarnessComponents` contracts are implemented
-and used by both QA targets, while each target keeps its own prompt and validation rules. The retrieval-evidence
-LangGraph loop remains evidence sensitive; DeepAgents supplies the Meta Controller's built-in private file tools. The target has no operator approval flow for ordinary retrieval calls;
-its host allowlist and call budgets govern those tools. The current LangGraph target uses packaged Skills through its
-own `load_skill` tool; `SkillsMiddleware` is available to the separate DeepAgents adapter.
+Read-only historical serving snapshot validation is retained independently of the deleted legacy
+optimizer, so existing serving selections cannot silently bypass their original integrity checks.
+
+## References
+
+- [Deep Agents sandboxes](https://docs.langchain.com/oss/python/deepagents/sandboxes)
+- [Deep Agents customization](https://docs.langchain.com/oss/python/deepagents/customization)
+- [Harness engineering](https://openai.com/index/harness-engineering/)
+- [Building effective agents](https://www.anthropic.com/research/building-effective-agents)

@@ -275,6 +275,7 @@ models are not interchangeable with our private robotics corpus or current DeepS
 | Judge | Controlled experiments use DeepSeek-V4.1-Flash-1017; uncapped DRACO cites Opus 5 | Same Builder model in a tool-free invocation |
 
 These roles are not equivalent implementations: the paper's evaluation Judge differs from our game Builder judge mode.
-The follow-up [Robotics Retrieval QA RSI](./robotics-rsi.md) workflow configures the outer Evolver, frozen Solver, and
-tool-free Judge independently, applies the L4 -> L3 -> L2 -> L1 layer boundary, and keeps practice evolution separate
-from the final sealed comparison. Repeated game success is not self-evolution or promotion evidence.
+The [Coding Agent Harness](./robotics-meta-research.md) replaces the former instruction-only RSI workflow. It uses
+an independent Meta model, frozen Target access and tool-free host Judge, with full-project candidate execution and
+separate development/holdout evaluation. There is no prescribed layer order. Repeated game success is not
+self-evolution or promotion evidence.

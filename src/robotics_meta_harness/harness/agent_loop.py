@@ -58,9 +58,11 @@ class AgentLoop:
         tools: list[Any],
         prompt: str,
         *,
-        max_tool_calls: int = 5,
-        max_model_calls: int = 8,
-        timeout_seconds: float = 120,
+        max_tool_calls: int | None = None,
+        max_model_calls: int | None = None,
+        timeout_seconds: float | None = None,
+        recursion_limit: int = 1000,
+        recover_errors: bool = False,
         max_input_chars: int = 10000,
         components: HarnessComponents | None = None,
         runtime: Any | None = None,
@@ -76,6 +78,8 @@ class AgentLoop:
         self.max_tool_calls = max_tool_calls
         self.max_model_calls = max_model_calls
         self.timeout_seconds = timeout_seconds
+        self.recursion_limit = recursion_limit
+        self.recover_errors = recover_errors
         if not 1 <= max_input_chars <= 1_000_000:
             raise ValueError("agent input limit must be between one and one million characters")
         self.max_input_chars = max_input_chars
@@ -148,7 +152,7 @@ class AgentLoop:
                     call for call in calls if self.components.tool_registry.counts_toward_budget(call.get("name", ""))
                 ]
                 requested_tool_calls = state["tool_calls"] + len(budgeted_calls)
-                if requested_tool_calls > self.max_tool_calls or any(
+                if (self.max_tool_calls is not None and requested_tool_calls > self.max_tool_calls) or any(
                     not self.components.approval_policy.allow_tool_call(
                         state["tool_calls"] + offset, self.max_tool_calls
                     )
@@ -161,22 +165,36 @@ class AgentLoop:
                         "termination_reason": "tool_budget_exceeded",
                     }
                 if any(
-                    call.get("name") not in self.tools
+                    (call.get("name") not in self.tools and not self.recover_errors)
                     or not isinstance(call.get("args"), dict)
                     or not isinstance(call.get("id"), str)
                     or not call.get("id")
                     for call in calls
                 ) or len({call.get("id") for call in calls}) != len(calls):
                     return {**updates, "terminal": True, "status": "error", "termination_reason": "invalid_tool_call"}
-                if any(not self.components.approval_policy.allow_tool(call["name"], call["args"]) for call in calls):
+                if any(
+                    call["name"] in self.tools
+                    and not self.components.approval_policy.allow_tool(call["name"], call["args"])
+                    for call in calls
+                ):
                     return {**updates, "terminal": True, "status": "error", "termination_reason": "tool_denied"}
                 return updates
 
             answer = self.components.tool_result_processor.parse_answer(response.content, state["domain_state"])
-            if isinstance(answer, str):
-                return {**updates, "terminal": True, "status": "error", "termination_reason": answer}
-            validation_error = self.components.validator.validate(answer, state["domain_state"])
+            validation_error = (
+                answer if isinstance(answer, str) else self.components.validator.validate(answer, state["domain_state"])
+            )
             if validation_error:
+                if self.recover_errors:
+                    updates["messages"].append(
+                        HumanMessage(
+                            content=(
+                                f"Output validation failed: {validation_error}. "
+                                "Correct the answer or continue using tools."
+                            )
+                        )
+                    )
+                    return updates
                 return {**updates, "terminal": True, "status": "error", "termination_reason": validation_error}
             self._emit(
                 "run.completed",
@@ -226,6 +244,16 @@ class AgentLoop:
                     self._emit("tool.failed", {"name": name, "error_type": type(exc).__name__})
                     event.update(status="error", error_type=type(exc).__name__)
                     event["elapsed_seconds"] = round(time.monotonic() - tool_started, 6)
+                    if self.recover_errors:
+                        messages.append(
+                            ToolMessage(
+                                content=f"Error: {type(exc).__name__}; correct the tool arguments or try another tool.",
+                                tool_call_id=call["id"],
+                                name=name,
+                                status="error",
+                            )
+                        )
+                        continue
                     return {
                         "events": events,
                         "tool_calls": tool_calls,
@@ -239,6 +267,9 @@ class AgentLoop:
                 )
                 if output.lstrip().lower().startswith("error:"):
                     event["status"] = "error"
+                    if self.recover_errors:
+                        messages.append(ToolMessage(content=output, tool_call_id=call["id"], name=name, status="error"))
+                        continue
                     return {
                         "events": events,
                         "tool_calls": tool_calls,
@@ -250,6 +281,16 @@ class AgentLoop:
                 result_error = self.components.tool_result_processor.process(name, output, state["domain_state"])
                 if result_error:
                     event["status"] = "error"
+                    if self.recover_errors:
+                        messages.append(
+                            ToolMessage(
+                                content=f"Error: {result_error}; correct the request or use another tool.",
+                                tool_call_id=call["id"],
+                                name=name,
+                                status="error",
+                            )
+                        )
+                        continue
                     return {
                         "events": events,
                         "tool_calls": tool_calls,
@@ -275,7 +316,7 @@ class AgentLoop:
             )
             if stop_reason:
                 return "stop"
-            return "tools" if state["tool_call_batch"] else "end"
+            return "tools" if state["tool_call_batch"] else "model"
 
         def route_after_tools(state: LoopState) -> str:
             if state.get("terminal"):
@@ -311,7 +352,9 @@ class AgentLoop:
         graph.add_node("stop", stop_step)
         graph.add_node("budget_stop", budget_stop_step)
         graph.add_edge(START, "model")
-        graph.add_conditional_edges("model", route_after_model, {"tools": "tools", "stop": "stop", "end": END})
+        graph.add_conditional_edges(
+            "model", route_after_model, {"tools": "tools", "model": "model", "stop": "stop", "end": END}
+        )
         graph.add_conditional_edges(
             "tools", route_after_tools, {"model": "model", "stop": "stop", "budget_stop": "budget_stop", "end": END}
         )
@@ -327,9 +370,10 @@ class AgentLoop:
             return
 
     def model_for_state(self, state: LoopState):
-        if state["tool_calls"] >= self.max_tool_calls:
-            return self.model
-        return self.model.bind_tools(list(self.tools.values()))
+        tools = list(self.tools.values())
+        if self.max_tool_calls is not None and state["tool_calls"] >= self.max_tool_calls:
+            tools = [item for item in tools if not self.components.tool_registry.counts_toward_budget(item.name)]
+        return self.model.bind_tools(tools) if tools else self.model
 
     async def run(self, question: str, *, session_id: str | None = None) -> dict[str, Any]:
         """Run the bounded graph, optionally using a host supplied LangGraph checkpoint thread."""
@@ -369,7 +413,7 @@ class AgentLoop:
         }
         try:
             async with asyncio.timeout(self.timeout_seconds):
-                graph_config = {"recursion_limit": self.max_model_calls * 2 + 4}
+                graph_config = {"recursion_limit": self.recursion_limit}
                 if session_id is not None:
                     if self.checkpointer is None:
                         raise ValueError("session_id requires a host supplied LangGraph checkpointer")
@@ -377,6 +421,8 @@ class AgentLoop:
                     checkpoint = await self.graph.aget_state(graph_config)
                     if checkpoint.values:
                         initial["messages"] = [HumanMessage(content=question)]
+                        if context:
+                            initial["messages"].append(HumanMessage(content=f"Additional task context:\n{context}"))
                         initial.pop("domain_state")
                 final = await self.graph.ainvoke(initial, config=graph_config)
         except TimeoutError:

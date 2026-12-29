@@ -44,7 +44,8 @@ class QABuilderAgentConfig(FunctionBaseConfig, name="qa_builder_agent"):
     retrieval_url: str = Field(default=DEFAULT_RETRIEVAL_URL, description="Restricted chunk retrieval service URL")
     output_directory: str = Field(description="Directory for pending_review topics.tsv, qrels.txt, and dataset.json")
     max_candidates: int = Field(default=10, ge=1, le=1000)
-    recursion_limit: int = Field(default=80, ge=4, le=500)
+    recursion_limit: int = Field(default=1000, ge=4)
+    task_timeout_seconds: float | None = Field(default=None, gt=0)
     search_top_k: int = Field(default=8, ge=1, le=50)
     timeout_seconds: float = Field(default=30.0, gt=0)
     max_content_chars: int = Field(default=12000, ge=100)
@@ -185,9 +186,11 @@ async def qa_builder_agent(config: QABuilderAgentConfig, builder: Builder):
                 components=components,
                 max_candidates=config.max_candidates,
                 output_directory=directory,
-                max_tool_calls=config.max_candidates,
-                max_model_calls=config.recursion_limit,
-                timeout_seconds=config.timeout_seconds,
+                max_tool_calls=None,
+                max_model_calls=None,
+                recursion_limit=config.recursion_limit,
+                timeout_seconds=config.task_timeout_seconds,
+                recover_errors=True,
                 checkpointer=checkpointer,
             )
             result = await runner.run(query, session_id=session_id if checkpointer is not None else None)

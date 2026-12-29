@@ -152,9 +152,9 @@ def test_two_agent_game_requires_declared_agent(tmp_path, capsys, agent):
     assert "game workflow.agent must reference a declared function" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("agent", [None, "custom_rsi"])
-def test_rsi_workflow_validates_independent_roles_and_agent_alias(tmp_path, capsys, agent):
-    alias = agent or "robotics_rsi"
+@pytest.mark.parametrize("agent", [None, "custom_meta"])
+def test_meta_workflow_validates_independent_roles_and_agent_alias(tmp_path, capsys, agent):
+    alias = agent or "meta_harness"
     data = {
         "llms": {
             "evolver": {"_type": "openai", "model_name": "e"},
@@ -163,32 +163,32 @@ def test_rsi_workflow_validates_independent_roles_and_agent_alias(tmp_path, caps
         },
         "functions": {
             alias: {
-                "_type": "rsi_harness",
-                "evolver_llm": "evolver",
+                "_type": "meta_harness",
+                "llm": "evolver",
                 "judge_llm": "judge",
                 "solver": {"llm": "solver"},
             }
         },
-        "workflow": {"_type": "rsi_harness_workflow", **({"agent": agent} if agent else {})},
+        "workflow": {"_type": "meta_harness_workflow", **({"agent": agent} if agent else {})},
     }
     assert _VALIDATOR.validate(str(_write_config(tmp_path, data))) == 0
-    data["functions"][alias]["evolver_llm"] = "missing_evolver"
+    data["functions"][alias]["llm"] = "missing_evolver"
     assert _VALIDATOR.validate(str(_write_config(tmp_path, data))) == 1
     assert "llm alias 'missing_evolver'" in capsys.readouterr().out
-    data["functions"][alias]["evolver_llm"] = "evolver"
+    data["functions"][alias]["llm"] = "evolver"
     data["functions"][alias]["judge_llm"] = "missing_judge"
     assert _VALIDATOR.validate(str(_write_config(tmp_path, data))) == 1
     assert "llm alias 'missing_judge'" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("agent", ["missing_rsi", [], {}])
-def test_rsi_workflow_requires_declared_agent(tmp_path, capsys, agent):
+@pytest.mark.parametrize("agent", ["missing_meta", [], {}])
+def test_meta_workflow_requires_declared_agent(tmp_path, capsys, agent):
     path = _write_config(
         tmp_path,
         {
             "functions": {},
-            "workflow": {"_type": "rsi_harness_workflow", "agent": agent},
+            "workflow": {"_type": "meta_harness_workflow", "agent": agent},
         },
     )
     assert _VALIDATOR.validate(str(path)) == 1
-    assert "RSI workflow.agent must reference a declared function" in capsys.readouterr().out
+    assert "Meta workflow.agent must reference a declared function" in capsys.readouterr().out

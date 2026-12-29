@@ -4,7 +4,6 @@
 """Exercise real AgentLoops and the formal QA factory with only model/retrieval I/O stubbed."""
 
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -12,16 +11,13 @@ from langchain_core.messages import AIMessage
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import StructuredTool
 
-from robotics_meta_harness.meta_harness.contracts import PromotionDecision
-from robotics_meta_harness.meta_harness.runtime.active_records import write_promoted_record
-from robotics_meta_harness.meta_harness.runtime.candidate_snapshots import save_candidate_snapshot
 from robotics_meta_harness.target_agent.qa_builder import register as qa_register
 from robotics_meta_harness.target_agent.qa_builder.adversarial import runtime as game_runtime
 from robotics_meta_harness.target_agent.qa_builder.adversarial.config import AdversarialQAGameConfig
 from robotics_meta_harness.target_agent.qa_builder.adversarial.runtime import build_game_factory
 from robotics_meta_harness.target_agent.qa_builder.register import qa_adversarial_game
 from robotics_meta_harness.target_agent.retrieval_qa.register import RetrievalQAConfig
-from tests.robotics_meta_harness.test_candidate_snapshot import _candidate
+from tests.robotics_meta_harness.test_candidate_snapshot import select_test_promoted_version
 
 from .test_game import challenge_result
 from .test_game import judgment_result
@@ -113,26 +109,6 @@ def config(tmp_path, **updates):
         solver_attempts=3,
         **updates,
     )
-
-
-def select_test_promoted_version(root: Path):
-    """Host fixture only: tests do not grant publication tools to either game agent."""
-    directory = root / save_candidate_snapshot(_candidate("Host-selected second Solver instructions."), root)
-    manifest = json.loads((directory / "manifest.json").read_text())
-    version = manifest["version_id"]
-    write_promoted_record(
-        PromotionDecision(
-            case_id="case-1",
-            candidate_version_id=version,
-            parent_version="placeholder-0",
-            status="promoted",
-            reasons=["Explicit host fixture selection."],
-            trial_report_id="host-fixture",
-        ),
-        root,
-    )
-    (root / "active" / "current.json").write_text(json.dumps({"version_id": version}))
-    return version
 
 
 async def test_real_game_pins_active_version_across_rounds_and_new_game_loads_new_version(tmp_path, monkeypatch):

@@ -10,10 +10,10 @@ uv run python .agents/skills/deep-researcher-configure-workflow/scripts/validate
 
 | Check | Meaning |
 |-------|---------|
-| LLM aliases | Every `llm`, `orchestrator_llm`, `planner_llm`, `researcher_llm`, `writer_llm`, `source_router_llm`, `summary_llm`, `intent_llm`, `summary_model`, `evolver_llm`, `judge_llm` value must exist under `llms:` |
+| LLM aliases | Every `llm`, `orchestrator_llm`, `planner_llm`, `researcher_llm`, `writer_llm`, `source_router_llm`, `summary_llm`, `intent_llm`, `summary_model`, `judge_llm` value must exist under `llms:` |
 | Registry tools | Each tool in a `data_source_registry` source's `tools:` must be a key under `functions:` |
-| Workflow | `workflow:` must exist; supported types are `chat_deepresearcher_agent`, `data_science_workflow`, `qa_builder_workflow`, `retrieval_qa_workflow`, `meta_harness_workflow`, `rsi_harness_workflow`, and `qa_adversarial_game_workflow` |
-| Required agents | The chat workflow requires `intent_classifier`, `shallow_research_agent`, and `deep_research_agent`; direct DS requires `data_science_agent`; game `workflow.agent` defaults to `qa_adversarial_game`; RSI `workflow.agent` defaults to `robotics_rsi` and must reference a declared function |
+| Workflow | `workflow:` must exist; supported types are `chat_deepresearcher_agent`, `data_science_workflow`, `qa_builder_workflow`, `retrieval_qa_workflow`, `meta_harness_workflow`, and `qa_adversarial_game_workflow` |
+| Required agents | The chat workflow requires `intent_classifier`, `shallow_research_agent`, and `deep_research_agent`; direct DS requires `data_science_agent`; game `workflow.agent` defaults to `qa_adversarial_game`; Meta `workflow.agent` defaults to `meta_harness` and must reference a declared function |
 | Clarifier | When `workflow.enable_clarifier` is true, `clarifier_agent` must exist under `functions:` |
 | `front_end` type | When `general.front_end` is set, `_type` must be `deep_researcher_api` |
 | `deep_researcher_api` settings | `expiry_seconds`, `db_url`, and `cors` shape are checked |

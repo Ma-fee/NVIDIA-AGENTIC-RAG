@@ -107,9 +107,9 @@ class ApprovalPolicy(Protocol):
 
     def allow_tool(self, name: str, arguments: dict[str, Any]) -> bool: ...
 
-    def allow_model_call(self, used: int, limit: int) -> bool: ...
+    def allow_model_call(self, used: int, limit: int | None) -> bool: ...
 
-    def allow_tool_call(self, used: int, limit: int) -> bool: ...
+    def allow_tool_call(self, used: int, limit: int | None) -> bool: ...
 
 
 class Observer(Protocol):
@@ -204,7 +204,9 @@ class ToolExecutionEnvironment:
         content = getattr(output, "content", None)
         if isinstance(content, str):
             return content
-        raise ValueError("tool output must be text")
+        import json
+
+        return json.dumps(output, ensure_ascii=False, default=str)
 
 
 @dataclass(frozen=True)
@@ -216,11 +218,11 @@ class BasicApprovalPolicy:
     def allow_tool(self, name: str, arguments: dict[str, Any]) -> bool:
         return name in self.allowed_tool_names and isinstance(arguments, dict)
 
-    def allow_model_call(self, used: int, limit: int) -> bool:
-        return used < limit
+    def allow_model_call(self, used: int, limit: int | None) -> bool:
+        return limit is None or used < limit
 
-    def allow_tool_call(self, used: int, limit: int) -> bool:
-        return used < limit
+    def allow_tool_call(self, used: int, limit: int | None) -> bool:
+        return limit is None or used < limit
 
 
 @dataclass(frozen=True)
@@ -290,10 +292,12 @@ class PromptContext:
 class BoundedStopCondition:
     """Default stop policy backed by the same limits enforced by the runner."""
 
-    max_elapsed_seconds: float = 3600
+    max_elapsed_seconds: float | None = None
 
     def should_stop(self, model_calls: int, tool_calls: int, elapsed_seconds: float) -> str | None:
-        return "timeout" if elapsed_seconds >= self.max_elapsed_seconds else None
+        return (
+            "timeout" if self.max_elapsed_seconds is not None and elapsed_seconds >= self.max_elapsed_seconds else None
+        )
 
 
 @dataclass(frozen=True)

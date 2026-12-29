@@ -44,6 +44,13 @@ nat run --config_file configs/config_cli_robotics_qa_builder.yml \
 The output is always marked `pending_review`. Review the generated topics and qrels before importing them
 into `robotics_evaluation` or sending any question to the Agent for a blind run.
 
+## Runtime limits and recovery
+
+`max_candidates` limits output count, not tool calls. Tool/model call quotas are unset; `recursion_limit`
+(default 1000) is a graph safety ceiling. `timeout_seconds` applies to individual retrieval HTTP requests;
+`task_timeout_seconds` is an optional external task deadline and defaults to null. Tool/argument/answer
+errors are returned for correction instead of immediately ending the task.
+
 ## Resumable sessions
 
 LangGraph checkpointing is disabled by default. Set `checkpoint_path` in the `qa_builder_agent` config to a

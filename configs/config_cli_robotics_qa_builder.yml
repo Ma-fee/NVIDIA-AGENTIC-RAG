@@ -27,7 +27,7 @@ functions:
     retrieval_url: ${ROBOTICS_RETRIEVAL_URL:-http://127.0.0.1:8765}
     output_directory: ${ROBOTICS_QA_OUTPUT_DIR:-/home/mafee/data/robotics_library/evaluation/qa-builder-pending}
     max_candidates: ${ROBOTICS_QA_MAX_CANDIDATES:-10}
-    recursion_limit: 80
+    recursion_limit: 1000
     search_top_k: 8
     timeout_seconds: 90
     max_content_chars: 12000

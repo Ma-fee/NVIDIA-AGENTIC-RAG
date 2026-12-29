@@ -43,7 +43,6 @@ from .active_version import BASELINE_VERSION
 from .active_version import load_active_instructions
 from .active_version import load_promoted_instructions
 from .runner import RetrievalQARunner
-from .runtime import build_graph_runtime
 from .skills import load_builtin_skills
 
 
@@ -79,9 +78,11 @@ class RetrievalQAConfig(FunctionBaseConfig, name="retrieval_qa_agent"):
 
     llm: LLMRef
     tool_group: FunctionGroupRef = Field(default="robotics_chunk_tools")
-    max_tool_calls: int = Field(default=5, ge=1, le=50)
-    max_model_calls: int = Field(default=8, ge=1, le=100)
-    timeout_seconds: float = Field(default=120, gt=0, le=3600)
+    max_tool_calls: int | None = Field(default=5, ge=1)
+    max_model_calls: int | None = Field(default=8, ge=1)
+    timeout_seconds: float | None = Field(default=120, gt=0)
+    recursion_limit: int = Field(default=1000, ge=10)
+    recover_errors: bool = False
     decision_instructions: str = Field(default=EVOLUTION_PLACEHOLDER, max_length=4000)
     request_context_template: str | None = Field(
         default=None, max_length=2000, description="Optional Jinja context template supplied with each question"
@@ -192,7 +193,8 @@ async def build_qa_runner_factory(config: RetrievalQAConfig, builder: Builder):
             prompt,
             evidence_tools=evidence_tools,
             components=components,
-            runtime=build_graph_runtime(),
+            recursion_limit=config.recursion_limit,
+            recover_errors=config.recover_errors,
             checkpointer=checkpointer,
             max_tool_calls=config.max_tool_calls,
             max_model_calls=config.max_model_calls,
