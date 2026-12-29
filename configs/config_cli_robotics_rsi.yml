@@ -1,0 +1,82 @@
+# SearchEvo-style retrieval QA RSI workflow. Evolver, Solver, and Judge are independently configured.
+general:
+  use_uvloop: true
+  telemetry:
+    logging:
+      console:
+        _type: console
+        level: INFO
+
+llms:
+  evolver_chat:
+    _type: openai
+    model_name: ${ROBOTICS_EVOLVER_MODEL:-deepseek-flash}
+    base_url: https://api.deepseek.com/v1
+    api_key: ${DEEPSEEK_API_KEY}
+    temperature: 0.2
+    max_tokens: 8192
+    max_retries: 2
+    extra_body:
+      thinking:
+        type: disabled
+
+  solver_chat:
+    _type: openai
+    model_name: ${ROBOTICS_SOLVER_MODEL:-deepseek-flash}
+    base_url: https://api.deepseek.com/v1
+    api_key: ${DEEPSEEK_API_KEY}
+    temperature: 0.2
+    max_tokens: 8192
+    max_retries: 2
+    extra_body:
+      thinking:
+        type: disabled
+
+  judge_chat:
+    _type: openai
+    model_name: ${ROBOTICS_JUDGE_MODEL:-deepseek-flash}
+    base_url: https://api.deepseek.com/v1
+    api_key: ${DEEPSEEK_API_KEY}
+    temperature: 0.0
+    max_tokens: 2048
+    max_retries: 2
+    extra_body:
+      thinking:
+        type: disabled
+
+function_groups:
+  robotics_chunk_tools:
+    _type: robotics_chunk_tools
+    retrieval_url: ${ROBOTICS_RETRIEVAL_URL:-http://127.0.0.1:8765}
+    timeout_seconds: 90
+    default_top_k: 8
+    section_page_size: 12
+    max_content_chars: 12000
+
+functions:
+  robotics_rsi:
+    _type: rsi_harness
+    evolver_llm: evolver_chat
+    judge_llm: judge_chat
+    solver:
+      _type: retrieval_qa_agent
+      llm: solver_chat
+      tool_group: robotics_chunk_tools
+      max_tool_calls: 12
+      max_model_calls: 16
+      timeout_seconds: 180
+    practice_dataset: ${ROBOTICS_RSI_PRACTICE_DATASET:-artifacts_out_meta/rsi/practice_cases.json}
+    sealed_dataset: ${ROBOTICS_RSI_SEALED_DATASET:-artifacts_out_meta/rsi/sealed_cases.json}
+    output_directory: ${ROBOTICS_RSI_OUTPUT_DIR:-artifacts_out_meta/rsi}
+    evolution_root: ${ROBOTICS_EVOLUTION_ROOT:-artifacts_out_meta}
+    max_rounds: ${ROBOTICS_RSI_MAX_ROUNDS:-2}
+    practice_eval_limit: 3
+    evaluation_timeout_seconds: 1800
+    evolver_max_tool_calls: 30
+    evolver_max_model_calls: 30
+    evolver_timeout_seconds: 900
+    judge_timeout_seconds: 120
+
+workflow:
+  _type: rsi_harness_workflow
+  agent: robotics_rsi

@@ -81,6 +81,23 @@ async def test_refusal_without_citations_is_allowed():
 
 
 @pytest.mark.asyncio
+async def test_answer_status_is_derived_from_citations_when_omitted():
+    answered = await runner(
+        FakeModel(
+            [
+                call("search", {"query": "motor"}),
+                AIMessage(content=json.dumps({"answer": "answer", "citations": ["c1"]})),
+            ]
+        )
+    ).run("q")
+    assert answered["status"] == "answered"
+    refused = await runner(
+        FakeModel([AIMessage(content=json.dumps({"answer": "not enough evidence", "citations": []}))])
+    ).run("q")
+    assert refused["status"] == "insufficient_evidence"
+
+
+@pytest.mark.asyncio
 async def test_answer_must_cite_and_hallucinated_citation_is_rejected():
     assert (await runner(FakeModel([final()])).run("q"))["termination_reason"] == "invalid_answer"
     assert (await runner(FakeModel([final(citations=["unknown"])])).run("q"))[
@@ -191,6 +208,7 @@ async def test_timeout_preserves_started_event_and_concurrent_runs_are_isolated(
     ).run("q")
     assert outcome["termination_reason"] == "timeout"
     assert outcome["trace"][-1]["status"] == "started"
+    assert outcome["model_calls"] == 1 and outcome["tool_calls"] == 1
     first, second = await asyncio.gather(
         runner(FakeModel([call("search", {"query": "q"}), final(citations=["c1"])])).run("one"),
         runner(FakeModel([final(citations=["c1"])])).run("two"),

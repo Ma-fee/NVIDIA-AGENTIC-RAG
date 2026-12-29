@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from contextlib import asynccontextmanager
@@ -28,7 +29,6 @@ from robotics_meta_harness.harness import AuditHook
 from robotics_meta_harness.harness import AuditMiddleware
 from robotics_meta_harness.harness.contracts import EVOLUTION_PLACEHOLDER
 from robotics_meta_harness.harness.contracts import BoundedStopCondition
-from robotics_meta_harness.harness.contracts import DefaultCandidateEvaluator
 from robotics_meta_harness.harness.contracts import DefaultFeedbackValidator
 from robotics_meta_harness.harness.contracts import HarnessComponents
 from robotics_meta_harness.harness.contracts import InMemorySessionState
@@ -39,6 +39,7 @@ from robotics_meta_harness.harness.contracts import ToolExecutionEnvironment
 from robotics_meta_harness.relay import agent_scope
 from robotics_meta_harness.target_agent.retrieval_qa.runner import RetrievalResultProcessor
 
+from .active_version import BASELINE_VERSION
 from .active_version import load_active_instructions
 from .active_version import load_promoted_instructions
 from .runner import RetrievalQARunner
@@ -108,6 +109,25 @@ class RetrievalQAWorkflowConfig(FunctionBaseConfig, name="retrieval_qa_workflow"
     """String-input workflow returning the answer and its sensitive execution trace as JSON."""
 
 
+def resolve_qa_instructions(config: RetrievalQAConfig) -> tuple[str, str]:
+    """Resolve the same host-selected version for serving, or once for a pinned game."""
+    if config.active_version_id is not None:
+        if config.active_snapshot_root is None or config.promotion_record_path is None:
+            raise ValueError("active_version_id requires active_snapshot_root and promotion_record_path")
+        return config.active_version_id, load_promoted_instructions(
+            config.active_snapshot_root, config.active_version_id, config.promotion_record_path
+        )
+    if config.active_snapshot_root is not None:
+        return load_active_instructions(Path(config.active_snapshot_root).expanduser())
+    instructions = config.decision_instructions
+    version = (
+        BASELINE_VERSION
+        if instructions == EVOLUTION_PLACEHOLDER
+        else f"configured-{hashlib.sha256(instructions.encode('utf-8')).hexdigest()[:16]}"
+    )
+    return version, instructions
+
+
 async def build_qa_runner_factory(config: RetrievalQAConfig, builder: Builder):
     """Resolve shared QA dependencies for both serving and isolated trials."""
     model = await builder.get_llm(config.llm, wrapper_type=LLMFrameworkEnum.LANGCHAIN)
@@ -161,9 +181,7 @@ async def build_qa_runner_factory(config: RetrievalQAConfig, builder: Builder):
             validator=DefaultFeedbackValidator(),
             approval_policy=defaults.approval_policy,
             observer=observer,
-            evaluator=DefaultCandidateEvaluator(),
             stop_condition=BoundedStopCondition(config.timeout_seconds),
-            subagent_router=defaults.subagent_router,
             hooks=(NoopOrchestrationHook(), AuditHook(audit)),
             middleware=(audit,),
             tool_result_processor=RetrievalResultProcessor(evidence_tools),
@@ -223,15 +241,7 @@ async def retrieval_qa_agent(config: RetrievalQAConfig, builder: Builder):
         event_token = observer.begin()
         try:
             async with checkpoint_scope() as checkpointer:
-                instructions = config.decision_instructions
-                if config.active_version_id is not None:
-                    if config.active_snapshot_root is None or config.promotion_record_path is None:
-                        raise ValueError("active_version_id requires active_snapshot_root and promotion_record_path")
-                    instructions = load_promoted_instructions(
-                        config.active_snapshot_root, config.active_version_id, config.promotion_record_path
-                    )
-                elif config.active_snapshot_root is not None:
-                    _, instructions = load_active_instructions(Path(config.active_snapshot_root).expanduser())
+                _, instructions = resolve_qa_instructions(config)
                 runner = build_runner(instructions, observer=observer, checkpointer=checkpointer)
                 with agent_scope("robotics_retrieval_qa") as lifecycle:
                     result = await runner.run(actual_question, session_id=session_id)

@@ -61,6 +61,7 @@ class AgentLoop:
         max_tool_calls: int = 5,
         max_model_calls: int = 8,
         timeout_seconds: float = 120,
+        max_input_chars: int = 10000,
         components: HarnessComponents | None = None,
         runtime: Any | None = None,
         checkpointer: BaseCheckpointSaver | None = None,
@@ -75,6 +76,9 @@ class AgentLoop:
         self.max_tool_calls = max_tool_calls
         self.max_model_calls = max_model_calls
         self.timeout_seconds = timeout_seconds
+        if not 1 <= max_input_chars <= 1_000_000:
+            raise ValueError("agent input limit must be between one and one million characters")
+        self.max_input_chars = max_input_chars
         self.runtime = runtime or LangGraphRuntime()
         self.checkpointer = checkpointer
         self.graph_spec = self._build_graph()
@@ -196,11 +200,12 @@ class AgentLoop:
             messages = list(state["messages"])
             events = state["events"]
             tool_calls = state["tool_calls"]
+            total_tool_calls = state["total_tool_calls"]
             for call in state["tool_call_batch"]:
                 name, arguments = call["name"], call["args"]
                 if self.components.tool_registry.counts_toward_budget(name):
                     tool_calls += 1
-                total_tool_calls = state["total_tool_calls"] + 1
+                total_tool_calls += 1
                 state["telemetry"]["total_tool_calls"] = total_tool_calls
                 state["telemetry"]["tool_calls"] = tool_calls
                 event = {"type": "tool", "name": name, "args": arguments, "call_id": call["id"], "status": "started"}
@@ -224,6 +229,7 @@ class AgentLoop:
                     return {
                         "events": events,
                         "tool_calls": tool_calls,
+                        "total_tool_calls": total_tool_calls,
                         "terminal": True,
                         "status": "error",
                         "termination_reason": "tool_error",
@@ -236,6 +242,7 @@ class AgentLoop:
                     return {
                         "events": events,
                         "tool_calls": tool_calls,
+                        "total_tool_calls": total_tool_calls,
                         "terminal": True,
                         "status": "error",
                         "termination_reason": "tool_error",
@@ -246,6 +253,7 @@ class AgentLoop:
                     return {
                         "events": events,
                         "tool_calls": tool_calls,
+                        "total_tool_calls": total_tool_calls,
                         "terminal": True,
                         "status": "error",
                         "termination_reason": result_error,
@@ -328,7 +336,7 @@ class AgentLoop:
         started_at = time.monotonic()
         live_events: list[dict[str, Any]] = []
         state_store = self.components.session_state_factory()
-        if not isinstance(question, str) or not question.strip() or len(question) > 10000:
+        if not isinstance(question, str) or not question.strip() or len(question) > self.max_input_chars:
             return self._result(question, {}, started_at, status="error", reason="invalid_question")
         system_prompt = self.prompt
         messages: list[Any] = [
@@ -372,7 +380,15 @@ class AgentLoop:
                         initial.pop("domain_state")
                 final = await self.graph.ainvoke(initial, config=graph_config)
         except TimeoutError:
-            final = {**initial, "events": live_events, "termination_reason": "timeout", "status": "error"}
+            final = {
+                **initial,
+                "events": live_events,
+                "model_calls": initial["telemetry"]["model_calls"],
+                "tool_calls": initial["telemetry"]["tool_calls"],
+                "total_tool_calls": initial["telemetry"]["total_tool_calls"],
+                "termination_reason": "timeout",
+                "status": "error",
+            }
         except Exception as exc:  # noqa: BLE001 - keep framework errors payload-free
             final = {
                 **initial,

@@ -121,9 +121,7 @@ def components(
         tool_result_processor=RetrievalResultProcessor({"retrieve"}),
         approval_policy=policy or defaults.approval_policy,
         observer=observer or defaults.observer,
-        evaluator=defaults.evaluator,
         stop_condition=stop or defaults.stop_condition,
-        subagent_router=defaults.subagent_router,
         hooks=tuple(hooks),
     )
 
@@ -166,6 +164,26 @@ async def test_generic_agent_loop_uses_registered_non_retrieval_tools():
     assert result["status"] == "completed"
     assert result["result"] == {"value": 4, "unit": "count"}
     assert [event["name"] for event in result["trace"] if event["type"] == "tool"] == ["calculator"]
+
+
+@pytest.mark.asyncio
+async def test_generic_input_cap_keeps_default_and_allows_bounded_structured_requests():
+    model = FakeModel([AIMessage(content='{"ok":true}')])
+    default = AgentLoop(model, [], "system", max_tool_calls=0)
+    rejected = await default.run("x" * 10001)
+    assert rejected["termination_reason"] == "invalid_question"
+    assert rejected["model_calls"] == 0
+    structured = AgentLoop(model, [], "system", max_tool_calls=0, max_input_chars=20000)
+    result = await structured.run("x" * 10001)
+    assert result["status"] == "completed"
+    assert result["result"] == {"ok": True}
+    assert (await structured.run("x" * 20001))["termination_reason"] == "invalid_question"
+
+
+@pytest.mark.parametrize("limit", [0, 1_000_001])
+def test_generic_input_cap_must_be_bounded(limit):
+    with pytest.raises(ValueError, match="input limit"):
+        AgentLoop(FakeModel([]), [], "system", max_input_chars=limit)
 
 
 @pytest.mark.asyncio
@@ -254,7 +272,7 @@ async def test_permission_policy_denies_tool_before_execution():
 
 
 @pytest.mark.asyncio
-async def test_stop_condition_and_default_candidate_evaluator_are_available():
+async def test_stop_condition_and_runtime_boundaries_are_available():
     model = FakeModel([answer()])
     runner = RetrievalQARunner(
         model,
@@ -264,8 +282,6 @@ async def test_stop_condition_and_default_candidate_evaluator_are_available():
         components=components(model, stop=StopImmediately()),
     )
     assert (await runner.run("question"))["termination_reason"] == "policy_stop"
-    evaluated = runner.components.evaluator.evaluate({"status": "answered", "citations": ["ref-1"]}, {"ref-1"})
-    assert evaluated == {"answered_with_reviewed_reference": True, "proxy_metric": True}
     assert BoundedStopCondition(0).should_stop(0, 0, 0) == "timeout"
     assert isinstance(LangGraphRuntime(), LangGraphRuntime)
     assert isinstance(build_graph_runtime(), LangGraphRuntime)

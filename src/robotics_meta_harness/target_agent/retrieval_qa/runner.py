@@ -16,6 +16,7 @@ from pydantic import ConfigDict
 from pydantic import Field
 from pydantic import model_validator
 
+from robotics_meta_harness.common import decode_json_object
 from robotics_meta_harness.harness.agent_loop import AgentLoop
 from robotics_meta_harness.harness.agent_loop import LangGraphRuntime
 from robotics_meta_harness.harness.contracts import DefaultToolResultProcessor
@@ -27,7 +28,7 @@ from robotics_meta_harness.harness.contracts import StaticToolRegistry
 class Answer(BaseModel):
     """Retrieval QA output contract, owned by this target adapter."""
 
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="ignore", strict=True)
     status: Literal["answered", "insufficient_evidence"]
     answer: str = Field(min_length=1, max_length=30000)
     citations: list[str] = Field(max_length=100)
@@ -79,8 +80,16 @@ class RetrievalResultProcessor(DefaultToolResultProcessor):
         return None
 
     def parse_answer(self, content: Any, state: dict[str, Any]) -> dict[str, Any] | str:
+        payload = decode_json_object(content)
+        if not isinstance(payload, dict):
+            return "invalid_answer"
+        payload = dict(payload)
+        if payload.get("status") not in {"answered", "insufficient_evidence"}:
+            payload["status"] = "answered" if payload.get("citations") else "insufficient_evidence"
+        if isinstance(payload.get("answer"), str):
+            payload["answer"] = payload["answer"].strip()
         try:
-            return Answer.model_validate_json(content).model_dump()
+            return Answer.model_validate(payload).model_dump()
         except (TypeError, ValueError):
             return "invalid_answer"
 

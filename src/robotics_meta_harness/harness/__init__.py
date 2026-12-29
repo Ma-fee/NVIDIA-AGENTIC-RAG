@@ -1,10 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Reusable agent Harness contracts, components, and interaction workspaces."""
+"""Reusable agent Harness contracts and framework adapters."""
 
-from .assembly import compile_tool_agent
-from .assembly import tool_agent_components
 from .audit import AuditHook
 from .audit import AuditMiddleware
 from .contracts import EVOLUTION_PLACEHOLDER
@@ -16,7 +14,5 @@ __all__ = [
     "AuditMiddleware",
     "EVOLUTION_PLACEHOLDER",
     "HarnessComponents",
-    "compile_tool_agent",
-    "tool_agent_components",
     "filesystem_tools",
 ]

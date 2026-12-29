@@ -24,6 +24,7 @@ function_groups:
   robotics_chunk_tools:
     _type: robotics_chunk_tools
     retrieval_url: ${ROBOTICS_RETRIEVAL_URL:-http://127.0.0.1:8765}
+    timeout_seconds: 90
     default_top_k: 8
     section_page_size: 12
     max_content_chars: 12000

@@ -166,80 +166,6 @@ class ResearchBrief(ResearchFindings[EvidenceAnchor]):
         return self
 
 
-class CandidateReview(Artifact):
-    case_id: CaseId
-    proposal: str = Field(default="candidate_plan.json", min_length=1, max_length=200)
-    decision: Literal["reject_as_written", "retain_for_trial"]
-    rejected_surface: Literal["bm25-lexical-candidate-generation", "other"]
-    reason: Text
-
-
-class EvolutionAgenda(Artifact):
-    case_id: CaseId
-    decision: Literal["run_diagnostic_experiment", "run_candidate_trial", "research_more", "defer"]
-    objective: Text
-    basis: Text
-    experiment_id: Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")]
-    experiment_kind: Literal["diagnostic", "candidate"] = "diagnostic"
-    experiment_parameters: dict[str, str | int | float | bool] = Field(default_factory=dict, max_length=20)
-    search_api_call_budget: int = Field(ge=0, le=20)
-    hybrid_embedding_budget: int = Field(ge=0, le=4)
-    web_call_budget: int = Field(ge=0, le=8)
-    target_code_change_budget: int = Field(ge=0, le=1)
-    comparisons: list[Text] = Field(min_length=1, max_length=6)
-    stop_conditions: list[Text] = Field(min_length=1, max_length=8)
-    unresolved: list[Text] = Field(min_length=1, max_length=8)
-
-
-class ExperimentCaseResult(Artifact):
-    query_label: Literal["canonical", "insert_one_space_after_two_characters"]
-    ranking: Ranking
-    result_count: int = Field(ge=0, le=50)
-    first_reference_rank: int | None = Field(default=None, ge=1, le=50)
-
-
-class ExperimentReport(Artifact):
-    case_id: CaseId
-    experiment_id: str
-    surface: Literal["chunk-search"] = "chunk-search"
-    document_id: str
-    reference_selection: Text
-    top_k: int = Field(ge=1, le=10)
-    embedding_requests: int = Field(ge=0, le=2)
-    results: list[ExperimentCaseResult] = Field(min_length=2, max_length=4)
-    outcome: Literal["hybrid_recovers_miss", "hybrid_still_misses", "inconclusive"]
-    interpretation: Text
-    next_step: Literal["source_negative_pairs", "expand_reviewed_cases", "stop_and_review"]
-    scope_limits: list[Text] = Field(min_length=1, max_length=8)
-
-    @model_validator(mode="after")
-    def check_outcome(self):
-        by_key = {(result.query_label, result.ranking): result for result in self.results}
-        required = {
-            ("canonical", "bm25"),
-            ("canonical", "hybrid"),
-            ("insert_one_space_after_two_characters", "bm25"),
-            ("insert_one_space_after_two_characters", "hybrid"),
-        }
-        if set(by_key) != required:
-            raise ValueError("the report must contain each of the four planned comparisons once")
-        canonical = by_key[("canonical", "bm25")].first_reference_rank
-        bm25 = by_key[("insert_one_space_after_two_characters", "bm25")].first_reference_rank
-        hybrid = by_key[("insert_one_space_after_two_characters", "hybrid")].first_reference_rank
-        if canonical is None:
-            if self.outcome != "inconclusive":
-                raise ValueError("missing canonical control must make the result inconclusive")
-        elif bm25 is not None:
-            if self.outcome != "inconclusive":
-                raise ValueError("the reproduction control no longer misses; the result is inconclusive")
-        elif hybrid is not None:
-            if self.outcome != "hybrid_recovers_miss":
-                raise ValueError("a hybrid hit must be reported as recovered")
-        elif self.outcome != "hybrid_still_misses":
-            raise ValueError("two reproducible misses must be reported as such")
-        return self
-
-
 class TrialSpec(Artifact):
     surface: Surface
     comparison: Text
@@ -408,25 +334,6 @@ class EvolutionState(Artifact):
     last_experiment_outcome: str | None = None
     promotion_decisions: list[PromotionDecision] = Field(default_factory=list, max_length=50)
     next_step: ControllerAction | None = None
-
-
-class ExperimentSpec(Artifact):
-    experiment_id: Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")]
-    kind: Literal["diagnostic", "candidate"]
-    description: Text
-    required_attribution: Attribution | None = None
-    surface: Surface
-    metric: Text
-    parameters: dict[str, str | int | float | bool] = Field(default_factory=dict, max_length=20)
-    read_only: bool = True
-
-
-class CandidateInstructionDraft(Artifact):
-    decision_instructions: Annotated[str, StringConstraints(min_length=1, max_length=4000)]
-    rationale: Text
-    hypothesis: Text
-    metric: Text
-    reject_if: Text
 
 
 class CandidateTrialReport(Artifact):

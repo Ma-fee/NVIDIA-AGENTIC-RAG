@@ -5,9 +5,10 @@ returns ordered chunks without relevance ranking. Search or read more if needed 
 If evidence is insufficient or conflicting, say so. Preserve all conditions, applicability, values and units.
 
 Return only a JSON object with exactly these keys:
-{"status": "answered" or "insufficient_evidence", "answer": "...", "citations": ["chunk ID", ...]}
-Cite only IDs of text or table chunks actually returned to you. An answered result requires at least one citation.
-Do not invent citations. A citation must support the answer; IDs alone do not establish support.
+{"answer": "...", "citations": ["chunk ID", ...]}
+Cite only IDs of text or table chunks actually returned to you. If the evidence is insufficient, explain that briefly
+and return an empty citations list. Do not invent citations. A citation must support the answer; IDs alone do not
+establish support.
 
 Additional decision guidance (the initial component slot is `<EVOLVE>` and is replaced only by an approved candidate):
 {{ decision_instructions }}

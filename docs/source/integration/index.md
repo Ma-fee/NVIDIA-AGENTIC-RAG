@@ -14,5 +14,6 @@ Connect Deep Researcher Agent to external systems and services.
 - **[Robotics QA builder](./robotics-qa-builder.md)** — Multi-turn QA candidate generation through the controlled chunk retrieval service
 - **[Robotics retrieval QA baseline](./robotics-retrieval-qa.md)** — Isolated single-question retrieval agent and trace contract
 - **[Robotics Retrieval QA Agent Harness design](./robotics-agent-harness.md)** — Replaceable runtime interfaces and reference articles
-- **[Robotics Meta Harness workflow](./robotics-meta-research.md)** — NAT components for local observation, approved public research, gated planning, and read-only diagnostic experiments
+- **[Robotics Meta Harness workflow](./robotics-meta-research.md)** — NAT components for local observation, approved public research, and gated planning
+- **[Robotics Retrieval QA RSI](./robotics-rsi.md)** — SearchEvo-style single-layer harness evolution with locked evaluation and host-owned version boundaries
 - **[NeMo Relay observability](../deployment/observability.md)** — Inspect Deep Researcher Agent agents with developer logs, ATOF, Phoenix OTEL, redaction, and cost data

@@ -37,14 +37,18 @@ except ImportError:  # pragma: no cover
 CHAT_WORKFLOW_TYPE = "chat_deepresearcher_agent"
 DATA_SCIENCE_WORKFLOW_TYPE = "data_science_workflow"
 QA_BUILDER_WORKFLOW_TYPE = "qa_builder_workflow"
+QA_ADVERSARIAL_GAME_WORKFLOW_TYPE = "qa_adversarial_game_workflow"
 RETRIEVAL_QA_WORKFLOW_TYPE = "retrieval_qa_workflow"
 META_HARNESS_WORKFLOW_TYPE = "meta_harness_workflow"
+RSI_HARNESS_WORKFLOW_TYPE = "rsi_harness_workflow"
 WORKFLOW_TYPES = {
     CHAT_WORKFLOW_TYPE,
     DATA_SCIENCE_WORKFLOW_TYPE,
     QA_BUILDER_WORKFLOW_TYPE,
+    QA_ADVERSARIAL_GAME_WORKFLOW_TYPE,
     RETRIEVAL_QA_WORKFLOW_TYPE,
     META_HARNESS_WORKFLOW_TYPE,
+    RSI_HARNESS_WORKFLOW_TYPE,
 }
 FRONT_END_TYPE = "deep_researcher_api"
 LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR"}
@@ -62,6 +66,8 @@ LLM_REF_FIELDS = (
     "summary_llm",
     "intent_llm",
     "summary_model",
+    "evolver_llm",
+    "judge_llm",
 )
 
 REQUIRED_WORKFLOW_FUNCTIONS = {
@@ -282,6 +288,14 @@ def validate(path: str) -> int:
             for function_name in REQUIRED_WORKFLOW_FUNCTIONS.get(wf_type, ()):
                 if function_name not in declared_functions:
                     errors.append(f"workflow requires function '{function_name}' under functions: (missing).")
+        if wf_type == QA_ADVERSARIAL_GAME_WORKFLOW_TYPE:
+            game_agent = workflow.get("agent", "qa_adversarial_game")
+            if not isinstance(game_agent, str) or game_agent not in declared_functions:
+                errors.append("game workflow.agent must reference a declared function (default: qa_adversarial_game).")
+        if wf_type == RSI_HARNESS_WORKFLOW_TYPE:
+            rsi_agent = workflow.get("agent", "robotics_rsi")
+            if not isinstance(rsi_agent, str) or rsi_agent not in declared_functions:
+                errors.append("RSI workflow.agent must reference a declared function (default: robotics_rsi).")
         hybrid_research_agent = workflow.get("hybrid_research_agent")
         if hybrid_research_agent is not None and not isinstance(hybrid_research_agent, str):
             errors.append("workflow.hybrid_research_agent must be a string function name when configured.")
