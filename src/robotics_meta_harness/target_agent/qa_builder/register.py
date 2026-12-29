@@ -44,7 +44,7 @@ class QABuilderAgentConfig(FunctionBaseConfig, name="qa_builder_agent"):
     retrieval_url: str = Field(default=DEFAULT_RETRIEVAL_URL, description="Restricted chunk retrieval service URL")
     output_directory: str = Field(description="Directory for pending_review topics.tsv, qrels.txt, and dataset.json")
     max_candidates: int = Field(default=10, ge=1, le=1000)
-    recursion_limit: int = Field(default=1000, ge=4)
+    recursion_limit: int = Field(default=10000, ge=4)
     task_timeout_seconds: float | None = Field(default=None, gt=0)
     search_top_k: int = Field(default=8, ge=1, le=50)
     timeout_seconds: float = Field(default=30.0, gt=0)

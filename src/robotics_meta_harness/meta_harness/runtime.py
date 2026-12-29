@@ -9,10 +9,13 @@ import json
 import os
 import time
 import uuid
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
 from deepagents import create_deep_agent
+from deepagents.backends import CompositeBackend
+from deepagents.backends import FilesystemBackend
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import ToolMessage
@@ -29,6 +32,7 @@ from .config import MetaHarnessConfig
 from .config import SessionRequest
 from .evaluation import Evaluator
 from .sandbox import CandidateSandbox
+from .sandbox import acquire_sandbox
 
 
 class RecoverTools(AgentMiddleware):
@@ -42,18 +46,17 @@ class RecoverTools(AgentMiddleware):
             return await handler(request)
         except BoundaryError:
             raise
-        except Exception as exc:  # noqa: BLE001 - preserve full redacted diagnostics in the private environment
-            detail = self.journal.redact({"type": type(exc).__name__, "detail": str(exc)})
-            self.journal.append("tool.recoverable_error", **detail)
+        except Exception:  # noqa: BLE001 - tool exceptions can contain secrets and provider details
+            self.journal.append("tool.recoverable_error")
             return ToolMessage(
-                content=json.dumps(detail),
+                content="Tool failed. Check its arguments or choose another tool.",
                 tool_call_id=request.tool_call["id"],
                 status="error",
             )
 
 
 class TraceCallback(BaseCallbackHandler):
-    """Record the actual public context and results, without model transport configuration."""
+    """Record resource use without persisting messages, command arguments, or provider errors."""
 
     def __init__(self, journal: Journal):
         self.journal = journal
@@ -63,40 +66,30 @@ class TraceCallback(BaseCallbackHandler):
 
     def on_chat_model_start(self, serialized, messages, **kwargs):
         self.model_calls += 1
-        parameters = kwargs.get("invocation_params", {})
-        public_parameters = {
-            key: parameters[key]
-            for key in ("tools", "tool_choice", "response_format", "parallel_tool_calls", "reasoning", "thinking")
-            if key in parameters
-        }
-        self.journal.append(
-            "model.request",
-            messages=[[m.model_dump() for m in batch] for batch in messages],
-            parameters=public_parameters,
-        )
+        self.journal.append("model.request")
 
     def on_llm_end(self, response, **kwargs):
         for batch in response.generations:
             for generation in batch:
                 message = getattr(generation, "message", None)
                 if message is not None:
-                    self.journal.append("model.response", message=message.model_dump())
+                    self.journal.append("model.response")
                     for key, value in (getattr(message, "usage_metadata", None) or {}).items():
                         if isinstance(value, int):
                             self.tokens[key] = self.tokens.get(key, 0) + value
 
     def on_tool_start(self, serialized, input_str, **kwargs):
         self.tool_calls += 1
-        self.journal.append("tool.request", name=(serialized or {}).get("name"), arguments=input_str)
+        self.journal.append("tool.request")
 
     def on_tool_end(self, output, **kwargs):
-        self.journal.append("tool.response", output=output.model_dump() if hasattr(output, "model_dump") else output)
+        self.journal.append("tool.response")
 
     def on_llm_error(self, error, **kwargs):
-        self.journal.append("model.error", error_type=type(error).__name__, detail=str(error))
+        self.journal.append("model.error")
 
     def on_tool_error(self, error, **kwargs):
-        self.journal.append("tool.error", error_type=type(error).__name__, detail=str(error))
+        self.journal.append("tool.error")
 
 
 def configuration_digest(config: MetaHarnessConfig) -> str:
@@ -109,14 +102,29 @@ class CodingSession:
     def __init__(self, config: MetaHarnessConfig, session_id: str, model: Any, judge: Any):
         SessionRequest(session_id=session_id, task="Initialize session")
         self.config, self.model, self.judge = config, model, judge
-        self.root = private_directory(Path(config.sessions_root) / session_id)
+        self.sessions = private_directory(Path(config.sessions_root))
+        self.root = private_directory(self.sessions / session_id)
         self.session_id = session_id
         self.secrets = [
             v for k, v in os.environ.items() if any(s in k.upper() for s in ("API_KEY", "TOKEN", "PASSWORD", "SECRET"))
         ]
-        if config.target.api_key:
-            self.secrets.append(config.target.api_key.get_secret_value())
+        for resource in (config.target, *config.target.model_resources.values()):
+            if resource.api_key:
+                self.secrets.append(resource.api_key.get_secret_value())
         self.journal = Journal(self.root / "observations.jsonl", self.secrets)
+        self.history = Journal(self.sessions / "experiments.jsonl", self.secrets)
+
+    def save_snapshot(self, snapshot: bytes) -> str:
+        identity = digest(snapshot)
+        path = private_directory(self.root / "snapshots") / f"{identity}.tar"
+        if path.is_symlink():
+            raise BoundaryError("candidate snapshot cannot be a symlink")
+        if path.exists():
+            if digest(path.read_bytes()) != identity:
+                raise BoundaryError("saved candidate snapshot identity mismatch")
+        else:
+            write_new(path, snapshot)
+        return identity
 
     def baseline(self) -> bytes:
         manifest = self.root / "session.json"
@@ -183,13 +191,16 @@ class CodingSession:
         if (self.root / "sealed.json").exists():
             raise BoundaryError("holdout has been opened; this optimization session is permanently sealed")
         baseline = self.baseline()
-        evaluator = Evaluator(self.freeze_evaluation(), self.root, baseline, self.judge, self.secrets)
+        evaluator = await asyncio.to_thread(
+            Evaluator, self.freeze_evaluation(), self.root, baseline, self.judge, self.secrets
+        )
         sandbox = None
         start = time.monotonic()
         trace = TraceCallback(self.journal)
         run_id = uuid.uuid4().hex
         try:
-            sandbox = CandidateSandbox(
+            sandbox = await acquire_sandbox(
+                CandidateSandbox,
                 self.root / "candidate",
                 baseline,
                 self.config.sandbox,
@@ -202,17 +213,16 @@ class CodingSession:
             async def evaluate_development() -> str:
                 """Evaluate a frozen snapshot of the current candidate against the host's development baseline.
 
-                No iteration limit. Reports and complete development traces are copied to /scratch/evaluations/.
+                No iteration limit. Measurement summaries are copied to /scratch/evaluations/.
                 This does not run holdout, approve or publish anything.
                 """
                 snapshot = await asyncio.to_thread(sandbox.snapshot)
+                snapshot_id = await asyncio.to_thread(self.save_snapshot, snapshot)
                 comparison, directory = await evaluator.development_evaluation(snapshot)
+                if comparison["snapshot_digest"] != snapshot_id:
+                    raise BoundaryError("trusted evaluation snapshot identity mismatch")
                 files = []
-                paths = [directory / "report.json", directory / "comparison.json"]
-                paths.extend(
-                    directory / f"case-{index:06d}" / "trace.jsonl" for index in range(len(evaluator.development))
-                )
-                for path in paths:
+                for path in (directory / "report.json", directory / "comparison.json"):
                     if path.is_file() and not path.is_symlink():
                         files.append(
                             (f"/scratch/evaluations/{directory.name}/{path.relative_to(directory)}", path.read_bytes())
@@ -220,49 +230,60 @@ class CodingSession:
                 transfers = await asyncio.to_thread(sandbox.upload_files, files)
                 if any(result.error for result in transfers):
                     raise BoundaryError("development observation export failed")
-                self.journal.append("development.evaluated", **comparison)
+                self.journal.append("development.evaluated")
+                self.history.append(
+                    "development.evaluated", session_id=self.session_id, baseline_digest=digest(baseline), **comparison
+                )
                 return json.dumps({**comparison, "artifacts": f"/scratch/evaluations/{directory.name}"})
 
             @tool
-            async def read_observations(offset: int = 0, limit: int = 100) -> str:
-                """Read paginated complete public Meta model/tool/gateway observations. Holdout is never exposed."""
-                if offset < 0 or limit < 1:
-                    return "Error: offset must be nonnegative and limit positive"
-                # No silent field removal or line truncation. The stock framework offloads large results.
-                lines = self.journal.path.read_text().splitlines() if self.journal.path.exists() else []
-                return json.dumps(
-                    {"lines": lines[offset : offset + limit], "total_lines": len(lines), "next_offset": offset + limit}
-                )
+            async def read_experiment_history(offset: int = 0, limit: int = 20) -> str:
+                """Read prior development comparisons and snapshot lineage across sessions, never holdout."""
+                if offset < 0 or not 1 <= limit <= 100:
+                    return "Error: offset must be nonnegative and limit must be between 1 and 100"
+                records = []
+                if self.history.path.is_symlink():
+                    raise BoundaryError("experiment history cannot be a symlink")
+                if self.history.path.exists():
+                    with self.history.path.open() as history:
+                        for line in islice(history, offset, offset + limit):
+                            # A concurrent append might not have completed the last record.
+                            if line.endswith("\n"):
+                                records.append(json.loads(line))
+                return json.dumps({"records": records, "next_offset": offset + len(records)})
 
             checkpoint = self.root / "checkpoint.sqlite"
             if checkpoint.is_symlink():
                 raise BoundaryError("checkpoint cannot be a symlink")
+            if not checkpoint.exists():
+                write_new(checkpoint, b"")
+            experience_root = private_directory(self.sessions / ".experience")
+            private_directory(experience_root / "skills")
+            experience = FilesystemBackend(root_dir=experience_root, virtual_mode=True)
+            backend = CompositeBackend(default=sandbox, routes={"/experience/": experience})
             async with AsyncSqliteSaver.from_conn_string(str(checkpoint)) as saver:
-                os.chmod(checkpoint, 0o600)
                 agent = create_deep_agent(
                     model=self.model,
-                    backend=sandbox,
+                    backend=backend,
                     checkpointer=saver,
-                    tools=[evaluate_development, read_observations],
+                    tools=[evaluate_development, read_experiment_history],
                     system_prompt=Path(__file__).with_name("prompts").joinpath("coding.j2").read_text(),
                     middleware=[RecoverTools(self.journal)],
-                    skills=self.config.skills or None,
-                    memory=self.config.memory or None,
+                    skills=["/experience/skills/", *self.config.skills],
+                    memory=["/experience/AGENTS.md", *self.config.memory],
                     name="harness_optimizer",
                 )
-                result = await agent.ainvoke(
-                    {"messages": [{"role": "user", "content": request.task}]},
-                    config={
-                        "configurable": {"thread_id": self.session_id},
-                        "recursion_limit": self.config.recursion_limit,
-                        "callbacks": [trace],
-                    },
-                )
+                graph_config = {
+                    "configurable": {"thread_id": self.session_id},
+                    "recursion_limit": self.config.recursion_limit,
+                    "callbacks": [trace],
+                }
+                if request.task is None and not (await agent.aget_state(graph_config)).next:
+                    raise BoundaryError("there is no interrupted graph to resume; supply a task")
+                graph_input = {"messages": [{"role": "user", "content": request.task}]} if request.task else None
+                result = await agent.ainvoke(graph_input, config=graph_config, durability="sync")
                 snapshot = await asyncio.to_thread(sandbox.snapshot)
-                snapshot_id = digest(snapshot)
-                snapshots = private_directory(self.root / "snapshots")
-                if not (snapshots / f"{snapshot_id}.tar").exists():
-                    write_new(snapshots / f"{snapshot_id}.tar", snapshot)
+                snapshot_id = await asyncio.to_thread(self.save_snapshot, snapshot)
                 # A model summary is a proposal, never an acceptance decision.
                 last = result.get("messages", [])[-1:]
                 answer = last[0].content if last else ""
@@ -293,6 +314,6 @@ class CodingSession:
                 )
         write_new(
             self.root / f"result-{run_id}.json",
-            json.dumps(self.journal.redact(outcome), ensure_ascii=False, indent=2).encode(),
+            json.dumps({key: value for key, value in outcome.items() if key != "answer"}, indent=2).encode(),
         )
         return self.journal.redact(outcome)

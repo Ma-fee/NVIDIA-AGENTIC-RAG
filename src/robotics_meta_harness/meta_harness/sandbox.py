@@ -65,6 +65,20 @@ class ServiceClient:
             raise BoundaryError("sandbox service transport/protocol failed; no host-shell fallback") from exc
 
 
+async def acquire_sandbox(factory, *args, **kwargs):
+    """Clean up a lease even when the caller cancels while the service is opening it."""
+    opening = asyncio.create_task(asyncio.to_thread(factory, *args, **kwargs))
+    try:
+        return await asyncio.shield(opening)
+    except asyncio.CancelledError:
+        try:
+            sandbox = await opening
+            await asyncio.to_thread(sandbox.close)
+        except Exception:  # noqa: BLE001 - preserve cancellation; service marks failed leases unhealthy
+            pass
+        raise
+
+
 class CandidateSandbox(BaseSandbox):
     def __init__(
         self,
@@ -93,6 +107,8 @@ class CandidateSandbox(BaseSandbox):
             raise BoundaryError("existing candidate requires explicit resume")
         if resume and stored is None:
             raise BoundaryError("sandbox resume metadata is missing")
+        if self.client.request("/health").get("protocol") != 2:
+            raise BoundaryError("sandbox service protocol changed; start a reviewed v2 pool")
         self.lease = self.client.request(
             "/open",
             {
@@ -100,10 +116,10 @@ class CandidateSandbox(BaseSandbox):
                 "role": role,
                 "snapshot": base64.b64encode(snapshot).decode(),
             },
-            timeout=config.command_timeout + 120,
+            timeout=config.snapshot_timeout + 120,
         )
         try:
-            identity = {k: self.lease[k] for k in ("lease_id", "pool_id", "image_id", "worker_id")}
+            identity = {"lease_id": self.id, **self.runtime_identity}
             if stored is not None and stored != identity:
                 raise BoundaryError("persistent candidate lease/runtime changed; refusing a silent reset")
             if stored is None:
@@ -123,7 +139,10 @@ class CandidateSandbox(BaseSandbox):
 
     @property
     def runtime_identity(self) -> dict:
-        return {key: self.lease[key] for key in ("pool_id", "worker_id", "image_id")}
+        return {
+            key: self.lease[key]
+            for key in ("pool_id", "worker_id", "image_id", "corpus_digest", "configuration_digest")
+        }
 
     def _request(self, endpoint: str, **values) -> dict:
         return self.client.request(
@@ -133,32 +152,45 @@ class CandidateSandbox(BaseSandbox):
                 "attachment": self.lease["attachment"],
                 **values,
             },
-            timeout=values.get("timeout", self.config.command_timeout) + 60,
+            timeout=values.get(
+                "timeout", self.config.snapshot_timeout if endpoint == "/snapshot" else self.config.command_timeout
+            )
+            + 60,
         )
 
-    def _invoke(self, command: str, seconds: int, input_data: bytes | None = None) -> tuple[bytes, int, bool]:
+    def _invoke(
+        self, command: str, seconds: int, input_data: bytes | None = None, *, file_transfer: bool = False
+    ) -> tuple[bytes, int, bool]:
         if self.closed:
             raise BoundaryError("sandbox client is closed")
         result = self._request(
-            "/execute", command=command, timeout=seconds, input=base64.b64encode(input_data or b"").decode()
+            "/execute",
+            command=command,
+            timeout=seconds,
+            input=base64.b64encode(input_data or b"").decode(),
+            file_transfer=file_transfer,
         )
         return base64.b64decode(result["data"], validate=True), result["exit_code"], result["truncated"]
 
-    def execute(self, command: str, *, timeout: int | None = None) -> ExecuteResponse:
+    def execute(self, command: str, *, timeout: int | None = None, input_data: bytes | None = None) -> ExecuteResponse:
         seconds = self.config.command_timeout if timeout is None else timeout
         if type(seconds) is not int or seconds < 1:
             return ExecuteResponse(output="Error: timeout must be a positive integer in seconds", exit_code=2)
-        data, code, truncated = self._invoke(command, seconds)
+        data, code, truncated = self._invoke(command, seconds, input_data)
         text = data.decode("utf-8", errors="replace")
         if code == 124:
-            text += "\nError: command timed out; candidate processes stopped, files and container retained."
+            text += "\nError: command timed out; its process group was stopped. Independent services were retained."
+        if code == 122:
+            text += "\nError: workspace size limit exceeded; move or delete generated files before continuing."
         if truncated:
             text += "\nError: output resource ceiling reached; output may be incomplete."
         return ExecuteResponse(output=text, exit_code=code, truncated=truncated)
 
-    async def aexecute(self, command: str, *, timeout: int | None = None) -> ExecuteResponse:
+    async def aexecute(
+        self, command: str, *, timeout: int | None = None, input_data: bytes | None = None
+    ) -> ExecuteResponse:
         try:
-            return await asyncio.to_thread(self.execute, command, timeout=timeout)
+            return await asyncio.to_thread(self.execute, command, timeout=timeout, input_data=input_data)
         except asyncio.CancelledError:
             await asyncio.to_thread(self._request, "/cancel")
             raise
@@ -190,7 +222,9 @@ class CandidateSandbox(BaseSandbox):
         results = []
         for path in paths:
             script = f"import sys; sys.stdout.buffer.write(open({path!r},'rb').read())"
-            data, code, truncated = self._invoke("python -I -c " + shlex.quote(script), self.config.command_timeout)
+            data, code, truncated = self._invoke(
+                "python -I -c " + shlex.quote(script), self.config.command_timeout, file_transfer=True
+            )
             content = data if code == 0 and not truncated else None
             results.append(
                 FileDownloadResponse(
@@ -201,6 +235,8 @@ class CandidateSandbox(BaseSandbox):
 
     def snapshot(self) -> bytes:
         result = self._request("/snapshot")
+        if result.get("snapshot_unavailable"):
+            raise RuntimeError("snapshot could not be created within the resource limits")
         content = base64.b64decode(result["data"], validate=True)
         if len(content) > self.config.max_snapshot_bytes:
             raise BoundaryError("candidate snapshot exceeds the client resource ceiling")

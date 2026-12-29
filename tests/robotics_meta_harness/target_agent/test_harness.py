@@ -3,6 +3,7 @@
 
 import json
 
+import httpx
 import pytest
 from langchain_core.messages import AIMessage
 from langchain_core.tools import tool
@@ -130,6 +131,26 @@ class RecordingRuntime:
         self.graph = graph
         self.name = name
         return graph.compile(name=name)
+
+
+@pytest.mark.asyncio
+async def test_transient_model_failure_recovers_without_disclosing_provider_details(monkeypatch):
+    class RetryingModel(FakeModel):
+        async def ainvoke(self, messages):
+            response = next(self.responses)
+            if isinstance(response, Exception):
+                raise response
+            return response
+
+    async def no_delay(_seconds):
+        return None
+
+    monkeypatch.setattr("robotics_meta_harness.harness.agent_loop.asyncio.sleep", no_delay)
+    model = RetryingModel([httpx.ConnectError("private provider detail"), AIMessage(content='{"ok":true}')])
+    result = await AgentLoop(model, [], "system", recover_errors=True).run("question")
+    assert result["status"] == "completed" and result["model_calls"] == 2
+    assert "private provider detail" not in json.dumps(result)
+    assert sum(event["type"] == "model_error" for event in result["trace"]) == 1
 
 
 def tool_call():

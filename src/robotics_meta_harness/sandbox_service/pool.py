@@ -22,6 +22,8 @@ from robotics_meta_harness.meta_harness.artifacts import write_new
 
 from .bridge import Bridge
 from .config import PoolConfig
+from .resources import corpus_identity
+from .resources import corpus_path
 
 # CHOWN is required only by the trusted root helper to assign candidate file ownership.
 # Candidate processes run as non-root with no capabilities and cannot access Docker controls.
@@ -80,7 +82,7 @@ class DockerDriver:
 
     def image_id(self, image: str) -> str:
         data = json.loads(self.call(["image", "inspect", image]))[0]
-        if data.get("Config", {}).get("Labels", {}).get("robotics.sandbox.protocol") != "1":
+        if data.get("Config", {}).get("Labels", {}).get("robotics.sandbox.protocol") != "2":
             raise BoundaryError("runtime image lacks the reviewed sandbox helper protocol")
         return data["Id"]
 
@@ -89,6 +91,17 @@ class DockerDriver:
 
     def start(self, slot: dict, config: PoolConfig, image: str, pool_id: str, gateway: Path) -> None:
         self.call(["volume", "create", "--label", f"robotics.sandbox.pool={pool_id}", slot["volume"]])
+        mounts = [
+            "--mount",
+            f"type=volume,source={slot['volume']},target=/data",
+            "--mount",
+            f"type=bind,source={gateway},target=/gateway,readonly",
+        ]
+        file_limit = max(config.max_snapshot_bytes, config.max_file_bytes)
+        if config.corpus_snapshot:
+            mounts.extend(
+                ["--mount", f"type=bind,source={corpus_path(config.corpus_snapshot)},target=/corpus,readonly"]
+            )
         self.call(
             [
                 "run",
@@ -121,17 +134,14 @@ class DockerDriver:
                 "--ulimit",
                 "nofile=1024:1024",
                 "--ulimit",
-                f"fsize={config.max_snapshot_bytes}:{config.max_snapshot_bytes}",
+                f"fsize={file_limit}:{file_limit}",
                 "--tmpfs",
                 f"/tmp:rw,nosuid,nodev,size={config.tmpfs_mb}m,mode=1777",
                 "--shm-size",
                 f"{config.tmpfs_mb}m",
                 "--log-driver",
                 "none",
-                "--mount",
-                f"type=volume,source={slot['volume']},target=/data",
-                "--mount",
-                f"type=bind,source={gateway},target=/gateway,readonly",
+                *mounts,
                 "--entrypoint",
                 "/usr/bin/tini",
                 image,
@@ -148,6 +158,10 @@ class DockerDriver:
         data = json.loads(self.call(["inspect", slot["container"]]))[0]
         host = data["HostConfig"]
         mounts = {(m["Destination"], m["Type"], m["RW"]): m for m in data["Mounts"]}
+        expected = {("/data", "volume", True), ("/gateway", "bind", False)}
+        corpus_mount = ("/corpus", "bind", False)
+        if config.corpus_snapshot:
+            expected.add(corpus_mount)
         valid = (
             data["State"]["Running"]
             and data["Image"] == image
@@ -164,9 +178,12 @@ class DockerDriver:
             and host["PidsLimit"] == config.max_processes
             and not host.get("Devices")
             and not host.get("DeviceRequests")
-            and set(mounts) == {("/data", "volume", True), ("/gateway", "bind", False)}
+            and set(mounts) == expected
             and mounts[("/data", "volume", True)].get("Name") == slot["volume"]
             and mounts[("/gateway", "bind", False)]["Source"] == str(gateway)
+            and (
+                not config.corpus_snapshot or mounts[corpus_mount]["Source"] == str(corpus_path(config.corpus_snapshot))
+            )
         )
         if not valid:
             raise BoundaryError("existing worker does not match the immutable isolation policy")
@@ -185,7 +202,7 @@ class DockerDriver:
                 "/opt/robotics-runner/worker.py",
             ],
             data,
-            timeout=request.get("timeout", request.get("control_timeout", 60)) + 30,
+            timeout=request.get("timeout", request.get("snapshot_timeout", request.get("control_timeout", 60))) + 30,
         )
         header, separator, body = raw.partition(b"\n")
         try:
@@ -233,7 +250,8 @@ class WorkerPool:
         self.closed = False
         image = self.driver.image_id(config.image)
         self.path = self.root / "pool.json"
-        identity = digest(json.dumps(config.model_dump(), sort_keys=True).encode())
+        corpus = corpus_identity(corpus_path(config.corpus_snapshot)) if config.corpus_snapshot else None
+        identity = digest(json.dumps([config.model_dump(), corpus], sort_keys=True).encode())
         if self.path.is_symlink():
             raise BoundaryError("pool registry cannot be a symlink")
         if self.path.exists():
@@ -246,6 +264,7 @@ class WorkerPool:
                 "pool_id": pool_id,
                 "configuration_digest": identity,
                 "image_id": image,
+                "corpus_digest": corpus,
                 "next_uid": 20000,
                 "workers": [],
             }
@@ -268,7 +287,9 @@ class WorkerPool:
             for slot in self.state["workers"]:
                 gateway = private_directory(self.root / slot["id"])
                 gateway.chmod(0o755)  # Parent service root remains 0700; worker receives only this subdirectory.
-                self.bridges[slot["id"]] = bridge_factory(gateway, config.proxy_timeout)
+                self.bridges[slot["id"]] = bridge_factory(
+                    gateway, config.proxy_timeout, config.max_gateway_request_bytes, config.max_gateway_connections
+                )
                 self.operations[slot["id"]] = threading.RLock()
                 if not self.driver.exists(slot["container"]):
                     if slot["lease"]:
@@ -289,7 +310,7 @@ class WorkerPool:
             raise
 
     def _control(self, slot: dict, request: dict, payload: bytes = b"") -> tuple[dict, bytes]:
-        enriched = {**request, "control_timeout": self.config.max_command_seconds}
+        enriched = {**request, "control_timeout": self.config.max_snapshot_seconds}
         return self.driver.control(slot, enriched, payload)
 
     def save(self) -> None:
@@ -300,9 +321,10 @@ class WorkerPool:
     def status(self) -> dict:
         with self.lock:
             return {
-                "protocol": 1,
+                "protocol": 2,
                 "pool_id": self.state["pool_id"],
                 "image_id": self.state["image_id"],
+                "corpus_digest": self.state["corpus_digest"],
                 "workers": [
                     {
                         "id": s["id"],
@@ -356,6 +378,8 @@ class WorkerPool:
                             "uid": uid,
                             "timeout": min(60, self.config.max_command_seconds),
                             "max_file_bytes": self.config.max_file_bytes,
+                            "max_output_bytes": self.config.max_output_bytes,
+                            "max_workspace_bytes": self.config.max_workspace_bytes,
                             "command": "git init -q && git config user.name 'Meta Candidate' && "
                             "git config user.email 'candidate@invalid' && "
                             "git -c core.hooksPath=/dev/null add -A && "
@@ -377,6 +401,8 @@ class WorkerPool:
                 "worker_id": slot["id"],
                 "pool_id": self.state["pool_id"],
                 "image_id": self.state["image_id"],
+                "corpus_digest": self.state["corpus_digest"],
+                "configuration_digest": self.state["configuration_digest"],
             }
 
     def lookup(self, lease_id: str, attachment: str | None = None) -> dict:
@@ -406,16 +432,24 @@ class WorkerPool:
                     command=values["command"],
                     timeout=seconds,
                     max_file_bytes=self.config.max_file_bytes,
+                    max_output_bytes=self.config.max_file_bytes
+                    if values.get("file_transfer") is True
+                    else self.config.max_output_bytes,
+                    max_workspace_bytes=self.config.max_workspace_bytes,
+                    embedding_model=self.config.embedding_model,
                     gateway_token=slot["lease"].get("gateway_token", "unattached"),
                 )
                 payload = base64.b64decode(values.get("input", ""), validate=True)
+                if len(payload) > self.config.max_file_bytes:
+                    raise BoundaryError("command input exceeds the host file size limit")
             elif action == "snapshot":
                 request["max_snapshot_bytes"] = self.config.max_snapshot_bytes
+                request["snapshot_timeout"] = self.config.max_snapshot_seconds
             elif action != "cancel":
                 raise BoundaryError("unsupported worker action")
             try:
                 header, data = self._control(slot, request, payload)
-                if action == "snapshot":
+                if action == "snapshot" and not header.get("snapshot_unavailable"):
                     self.validate_snapshot(data)
                 return header, data
             except BaseException:

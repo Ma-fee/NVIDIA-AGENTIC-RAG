@@ -117,6 +117,10 @@ class Journal:
         self.secrets = tuple(secret for secret in secrets if secret)
         self.lock = threading.Lock()
 
+    def extend_secrets(self, values) -> None:
+        with self.lock:
+            self.secrets = tuple(dict.fromkeys((*self.secrets, *(value for value in values if value))))
+
     def redact(self, value: Any) -> Any:
         def clean(item):
             if isinstance(item, dict):

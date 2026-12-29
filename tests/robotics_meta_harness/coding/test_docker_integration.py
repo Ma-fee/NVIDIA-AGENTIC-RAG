@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import threading
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ from robotics_meta_harness.meta_harness.config import TargetAccess
 from robotics_meta_harness.meta_harness.sandbox import CandidateSandbox
 from robotics_meta_harness.sandbox_service.config import PoolConfig
 from robotics_meta_harness.sandbox_service.pool import WorkerPool
+from robotics_meta_harness.sandbox_service.server import create_server
 
 from .test_boundaries import archive
 
@@ -42,6 +44,9 @@ def test_real_docker_service_reuses_containers_and_isolates_reset_state(tmp_path
 
     with tempfile_directory() as root:
         pool = WorkerPool(PoolConfig(root=str(root), image=image))
+        server = create_server(pool)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
         try:
             names = [slot["container"] for slot in pool.state["workers"]]
             created = [
@@ -75,6 +80,8 @@ def test_real_docker_service_reuses_containers_and_isolates_reset_state(tmp_path
                 background = "python -c 'import time; time.sleep(300)' sleep-probe & echo started"
                 assert coding.execute(background).exit_code == 0
                 assert coding.execute("python -c " + shlex.quote(process_check)).exit_code == 0
+                assert coding.execute("sleep 10", timeout=1).exit_code == 124
+                assert coding.execute("python -c " + shlex.quote(process_check)).exit_code == 0
             finally:
                 coding.close()
 
@@ -91,13 +98,14 @@ def test_real_docker_service_reuses_containers_and_isolates_reset_state(tmp_path
                 resumed.close()
 
             evaluator = CandidateSandbox(tmp_path / "eval-one", archive(), config, role="evaluation")
-            assert evaluator.runtime_identity["worker_id"] == worker_id
+            evaluation_worker = evaluator.runtime_identity["worker_id"]
+            assert evaluation_worker != worker_id
             assert evaluator.execute("touch dirty-state").exit_code == 0
             assert evaluator.execute("python -c 'import time; time.sleep(300)' sleep-probe &").exit_code == 0
             evaluator.close()
             clean = CandidateSandbox(tmp_path / "eval-two", archive(), config, role="evaluation")
             try:
-                assert clean.runtime_identity["worker_id"] == worker_id
+                assert clean.runtime_identity["worker_id"] == evaluation_worker
                 assert clean.execute("test ! -e dirty-state").exit_code == 0
                 assert clean.execute("python -c " + shlex.quote(process_check)).exit_code != 0
             finally:
@@ -108,6 +116,9 @@ def test_real_docker_service_reuses_containers_and_isolates_reset_state(tmp_path
             ]
             assert still_running == created
         finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
             pool.close(destroy=True)
 
 

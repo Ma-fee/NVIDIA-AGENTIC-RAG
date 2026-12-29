@@ -30,26 +30,35 @@ functions:
     repository: ${META_REPOSITORY:-.}
     baseline_ref: ${META_BASELINE_REF:-HEAD}
     sessions_root: ${META_SESSIONS_ROOT:-artifacts_out_meta/coding}
-    recursion_limit: 1000
+    recursion_limit: 10000
     sandbox:
       # Start sandbox_service separately. Default socket: /tmp/robotics-sandbox-<uid>/control.sock.
       # service_socket: /private/short-pool-root/control.sock
       # META_SANDBOX_SOCKET can override the default without a YAML path change.
-      command_timeout: 300
-      max_snapshot_bytes: 268435456
+      command_timeout: 1800
+      snapshot_timeout: 1800
+      max_snapshot_bytes: 536870912
     target:
       model: ${TARGET_MODEL}
       base_url: ${TARGET_BASE_URL}
       api_key: ${TARGET_API_KEY}
-      retrieval_url: ${ROBOTICS_RETRIEVAL_URL:-http://127.0.0.1:8765}
-      request_timeout: 90
+      request_timeout: 600
+      # Optional coding-only read-only library; disabled in the evaluation gateway.
+      # retrieval_url: http://127.0.0.1:8765
+      # Optional model_resources use host-owned aliases and an explicit endpoint list.
+      # The embedding alias must match META_EMBEDDING_MODEL, if dense retrieval is enabled.
     evaluation:
       development_dataset: ${META_DEVELOPMENT_DATASET}
       holdout_dataset: ${META_HOLDOUT_DATASET}
       judge_llm: independent_judge
-      command: python -m robotics_meta_harness.target_agent.retrieval_qa.cli
-      case_timeout: 600
+      command: bash scripts/robotics/run_candidate.sh
+      case_timeout: 1800
+      primary_metric: judge_accept_rate
+      direction: maximize
       minimum_improvement: 0.0
+      non_regression_metrics:
+        task_success_rate: maximize
+        reliability: maximize
     skills: []
     memory: []
 

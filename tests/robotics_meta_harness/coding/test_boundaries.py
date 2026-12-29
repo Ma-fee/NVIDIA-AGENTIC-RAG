@@ -256,7 +256,11 @@ def test_gateway_close_drains_inflight_provider_requests_and_redacts_results(tmp
         finally:
             release.set()
         closing.result(timeout=5)
-        assert response.result(timeout=5).json() == {"error": "[REDACTED]"}
+        assert response.result(timeout=5).json()["error"] == {
+            "code": "upstream_request_failed",
+            "message": "upstream_request_failed",
+            "retryable": True,
+        }
     assert gateway.faults == 1
     assert "not-a-real-test-value" not in (tmp_path / "events").read_text()
 
@@ -267,7 +271,7 @@ def test_host_file_transfers_ignore_candidate_python_startup_and_use_binary_stdi
     payload = b"\x00binary content\xff" * 10000
     invocations = []
 
-    def invoke(command, seconds, input_data=None):
+    def invoke(command, seconds, input_data=None, *, file_transfer=False):
         invocations.append((command, input_data))
         return (payload if input_data is None else b""), 0, False
 
@@ -334,20 +338,45 @@ def test_candidate_workspace_packages_resolve_to_candidate_sources(tmp_path):
     assert "candidate" in (tmp_path / "imports/example_package/__init__.py").read_text()
 
 
-def test_acceptance_never_trusts_optimizer_summary_or_faults():
-    base = {"faults": 0, "citation_recall": 0.5, "contract_rate": 1.0, "judge_accept_rate": 1.0}
-    assert acceptance(base, {**base, "citation_recall": 1.0}, 0) == "eligible_for_host_review"
-    assert acceptance(base, {**base, "faults": 1, "citation_recall": 1.0}, 0) == "invalidate"
-    assert acceptance(base, {**base, "judge_accept_rate": 0.5}, 0) == "reject"
-    assert acceptance(base, base, 0) == "no_improvement"
+def test_acceptance_uses_host_configured_objective_and_non_regression():
+    from robotics_meta_harness.meta_harness.config import EvaluationConfig
+
+    config = EvaluationConfig(
+        development_dataset="dev",
+        holdout_dataset="holdout",
+        judge_llm="judge",
+        primary_metric="citation_recall",
+        non_regression_metrics={"judge_accept_rate": "maximize"},
+    )
+    base = {
+        "faults": 0,
+        "boundary_violations": 0,
+        "task_success_rate": 1.0,
+        "reliability": 1.0,
+        "citation_recall": 0.5,
+        "contract_rate": 1.0,
+        "judge_accept_rate": 1.0,
+    }
+    assert acceptance(base, {**base, "citation_recall": 1.0}, config) == "eligible_for_host_review"
+    assert acceptance(base, {**base, "boundary_violations": 1, "faults": 1}, config) == "invalidate"
+    assert acceptance(base, {**base, "judge_accept_rate": 0.5}, config) == "reject"
+    assert acceptance(base, base, config) == "no_improvement"
+    with pytest.raises(ValueError, match="host-measured metric"):
+        EvaluationConfig(
+            development_dataset="dev",
+            holdout_dataset="holdout",
+            judge_llm="judge",
+            primary_metric="reported_tool_calls",
+        )
 
 
-@pytest.mark.parametrize("target_fault", [None, "invalid_contract", "late_access_fault", "truncated"])
+@pytest.mark.parametrize("target_fault", [None, "invalid_contract", "late_access_fault", "truncated", "recovered"])
 async def test_evaluator_runs_frozen_code_without_reference_labels_and_preserves_denominator(
     tmp_path, monkeypatch, target_fault
 ):
     config = settings(tmp_path)
-    commands, snapshots = [], []
+    commands, snapshots, inputs = [], [], []
+    judge_responses = []
 
     class FakeSandbox:
         def __init__(self, root, snapshot, config, *, target, journal, role):
@@ -359,6 +388,7 @@ async def test_evaluator_runs_frozen_code_without_reference_labels_and_preserves
             from deepagents.backends.protocol import ExecuteResponse
 
             commands.append(command)
+            inputs.append(json.loads(kwargs["input_data"]))
             answer = {"answer": "supported", "citations": ["ref-1"]}
             if target_fault == "invalid_contract":
                 answer["citations"] = "not a list"
@@ -376,26 +406,39 @@ async def test_evaluator_runs_frozen_code_without_reference_labels_and_preserves
         def close(self):
             if target_fault == "late_access_fault":
                 self.violations += 1
+            if target_fault == "recovered":
+                self.faults += 1
 
     class Judge:
         async def ainvoke(self, messages):
             assert "reference" in messages[-1].content
-            return AIMessage(content='{"accepted":true}')
+            judge_responses.append(True)
+            return AIMessage(
+                content=json.dumps(
+                    {key: True for key in ("answer_correctness", "groundedness", "completeness", "citation_quality")}
+                )
+            )
 
     monkeypatch.setattr("robotics_meta_harness.meta_harness.evaluation.CandidateSandbox", FakeSandbox)
     evaluator = Evaluator(config, tmp_path / "session", archive(), Judge(), ["not-a-real-test-value"])
     report, directory = await evaluator.run(archive(content=b"candidate"))
-    assert report["metrics"]["faults"] == int(target_fault is not None)
-    assert report["metrics"]["judge_accept_rate"] == (0.0 if target_fault else 1.0)
-    assert "reference_answer" not in commands[0] and "reference_chunk_ids" not in commands[0]
+    assert report["metrics"]["faults"] == int(target_fault == "late_access_fault")
+    assert report["metrics"]["judge_accept_rate"] == 0.0  # No verified evidence in this unit fixture.
+    assert report["metrics"]["recovered_provider_errors"] == int(target_fault == "recovered")
+    assert bool(judge_responses) == (target_fault not in {"invalid_contract", "truncated"})
+    assert inputs == [{"question": "dev question"}]
+    assert "dev question" not in commands[0]
     assert snapshots == [archive(content=b"candidate")]
-    assert (directory / "case-000000/trace.jsonl").is_file()
+    trace = (directory / "case-000000/trace.jsonl").read_text()
+    assert "dev question" not in trace and "supported" not in trace
 
-    class BrokenJudge:
-        async def ainvoke(self, messages):
-            return AIMessage(content="invalid protocol")
+    if target_fault is None:
 
-    evaluator.judge = BrokenJudge()
-    report, _ = await evaluator.run(archive())
-    assert report["metrics"]["faults"] == report["metrics"]["case_count"] == 1
-    assert report["metrics"]["judge_accept_rate"] == 0
+        class BrokenJudge:
+            async def ainvoke(self, messages):
+                return AIMessage(content="invalid protocol")
+
+        evaluator.task.judge = BrokenJudge()
+        report, _ = await evaluator.run(archive())
+        assert report["metrics"]["faults"] == report["metrics"]["case_count"] == 1
+        assert report["cases"][0]["error_category"] == "evaluation_error"

@@ -61,5 +61,5 @@ async def test_generic_loop_has_no_default_model_tool_or_elapsed_quota():
     model = Model([AIMessage(content='{"answer":"done"}')])
     loop = AgentLoop(model, [], "system")
     assert loop.max_tool_calls is loop.max_model_calls is loop.timeout_seconds is None
-    assert loop.recursion_limit == 1000
+    assert loop.recursion_limit == 10000
     assert (await loop.run("task"))["status"] == "completed"

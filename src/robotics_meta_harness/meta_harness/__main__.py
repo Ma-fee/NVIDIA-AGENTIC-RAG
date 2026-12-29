@@ -57,7 +57,7 @@ def main() -> None:
     sub = parser.add_subparsers(dest="action", required=True)
     start = sub.add_parser("run")
     start.add_argument("--session", required=True)
-    start.add_argument("--task", required=True)
+    start.add_argument("--task", help="New task; omit to resume the last interrupted graph")
     review = sub.add_parser("holdout")
     review.add_argument("--session", required=True)
     review.add_argument("--snapshot", required=True)

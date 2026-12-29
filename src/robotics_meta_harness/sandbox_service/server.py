@@ -38,7 +38,7 @@ def dispatch(pool: WorkerPool, path: str, data: dict) -> dict:
     if path in {"/execute", "/snapshot", "/cancel"}:
         action = path[1:]
         required = {"lease_id", "attachment"} | ({"command", "timeout"} if action == "execute" else set())
-        exact_fields(data, required, {"input"} if action == "execute" else set())
+        exact_fields(data, required, {"input", "file_transfer"} if action == "execute" else set())
         values = {k: v for k, v in data.items() if k not in {"lease_id", "attachment"}}
         header, content = pool.operation(data["lease_id"], data["attachment"], action, **values)
         return {**header, "data": base64.b64encode(content).decode()}

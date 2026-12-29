@@ -30,6 +30,8 @@ class Settings:
     queue_size: int
     api_timeout: float
     public_base_url: str = ""
+    local_catalog: bool = False
+    vector_dir: Path | None = None
 
     @property
     def embedding_configured(self) -> bool:
@@ -37,7 +39,9 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> Settings:
-        load_dotenv(REPO_ROOT / "deploy" / ".env", override=False)
+        local_catalog = os.environ.get("ROBOTICS_LOCAL_CATALOG", "false").casefold() == "true"
+        if not local_catalog:
+            load_dotenv(REPO_ROOT / "deploy" / ".env", override=False)
         data_root = Path(os.environ.get("ROBOTICS_DATA_ROOT", REPO_ROOT / "robotics_library")).resolve()
         settings = cls(
             repo_root=REPO_ROOT,
@@ -56,6 +60,10 @@ class Settings:
             queue_size=int(os.environ.get("ROBOTICS_QUEUE_SIZE", "16")),
             api_timeout=float(os.environ.get("ROBOTICS_API_TIMEOUT", "90")),
             public_base_url=os.environ.get("ROBOTICS_PUBLIC_BASE_URL", "").strip().rstrip("/"),
+            local_catalog=local_catalog,
+            vector_dir=Path(os.environ["ROBOTICS_VECTOR_DIR"]).resolve()
+            if os.environ.get("ROBOTICS_VECTOR_DIR")
+            else None,
         )
         if not 1 <= settings.embed_concurrency <= 8:
             raise ValueError("ROBOTICS_EMBED_CONCURRENCY must be between 1 and 8")
@@ -63,8 +71,10 @@ class Settings:
             raise ValueError("ROBOTICS_QUEUE_SIZE must be between 1 and 256")
         if settings.api_timeout <= 0:
             raise ValueError("ROBOTICS_API_TIMEOUT must be positive")
-        if not settings.siliconflow_base_url.startswith("https://"):
-            raise ValueError("SILICONFLOW_BASE_URL must use HTTPS")
+        if not settings.siliconflow_base_url.startswith("https://") and not (
+            local_catalog and settings.siliconflow_base_url.startswith("http://127.0.0.1:")
+        ):
+            raise ValueError("embedding must use HTTPS or the offline loopback gateway")
         if settings.public_base_url and not settings.public_base_url.startswith(("http://", "https://")):
             raise ValueError("ROBOTICS_PUBLIC_BASE_URL must use http:// or https://")
         return settings

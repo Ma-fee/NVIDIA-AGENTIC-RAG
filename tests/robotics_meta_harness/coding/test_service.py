@@ -272,12 +272,12 @@ def test_service_bridge_reaches_only_current_host_gateway_and_preserves_pinning(
         "gateway_token"
     ]
     with httpx.Client(transport=httpx.HTTPTransport(uds=str(socket))) as client:
-        assert client.post("http://worker/model/v1/responses", json={"model": "different-model"}).status_code == 502
+        assert client.post("http://worker/model/v1/responses", json={"model": "different-model"}).status_code == 403
         result = client.post(f"http://worker/{token}/model/v1/responses", json={"model": "different-model"})
     assert result.status_code == 403 and sandbox.gateway.violations == 1
     sandbox.close()
     with httpx.Client(transport=httpx.HTTPTransport(uds=str(socket))) as client:
-        assert client.get(f"http://worker/{token}/retrieval/health").status_code == 502
+        assert client.get(f"http://worker/{token}/retrieval/health").status_code == 403
 
 
 def test_idle_worker_connection_does_not_block_detach_or_fixture_shutdown(tmp_path, running_service):

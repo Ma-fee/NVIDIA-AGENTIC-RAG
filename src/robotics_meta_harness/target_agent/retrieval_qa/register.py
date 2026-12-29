@@ -81,7 +81,7 @@ class RetrievalQAConfig(FunctionBaseConfig, name="retrieval_qa_agent"):
     max_tool_calls: int | None = Field(default=5, ge=1)
     max_model_calls: int | None = Field(default=8, ge=1)
     timeout_seconds: float | None = Field(default=120, gt=0)
-    recursion_limit: int = Field(default=1000, ge=10)
+    recursion_limit: int = Field(default=10000, ge=10)
     recover_errors: bool = False
     decision_instructions: str = Field(default=EVOLUTION_PLACEHOLDER, max_length=4000)
     request_context_template: str | None = Field(

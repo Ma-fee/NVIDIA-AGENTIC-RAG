@@ -29,9 +29,16 @@ _TAG_RE = re.compile(r"<[^>]+>")
 class SqliteIndexCatalog:
     """Local SQLite state for ingestion jobs, index status, fingerprints and lexical search."""
 
-    def __init__(self, path: Path):
-        path.parent.mkdir(parents=True, exist_ok=True)
+    def __init__(self, path: Path, *, read_only: bool = False):
         self.path = path
+        self.read_only = read_only
+        if read_only:
+            if not path.is_file():
+                raise RuntimeError("local index snapshot is unavailable")
+            with self.connect() as db:
+                db.execute("SELECT 1 FROM index_status LIMIT 1").fetchone()
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as db:
             db.executescript("""
                 PRAGMA journal_mode=WAL;
@@ -81,7 +88,11 @@ class SqliteIndexCatalog:
         self._backfill_lexical()
 
     def connect(self):
-        db = sqlite3.connect(self.path, timeout=30)
+        db = sqlite3.connect(
+            f"{self.path.resolve().as_uri()}?immutable=1" if self.read_only else str(self.path),
+            uri=self.read_only,
+            timeout=30,
+        )
         db.row_factory = sqlite3.Row
         return db
 
@@ -443,16 +454,21 @@ class SqliteIndexCatalog:
 class ChromaVectorIndex:
     """Chroma-backed vector storage with separate text/image collections."""
 
-    def __init__(self, path: Path, model: str):
+    def __init__(self, path: Path, model: str, *, existing: bool = False):
+        if existing and not (path / "chroma.sqlite3").is_file():
+            raise RuntimeError("Frozen Chroma index is unavailable")
         path.mkdir(parents=True, exist_ok=True)
         self.model = model
         self.lock = threading.RLock()
         self.chroma = chromadb.PersistentClient(path=str(path))
         self.stores: dict[str, ChromaVectorStore] = {}
         for name in ("text", "image"):
-            collection = self.chroma.get_or_create_collection(
-                f"robotics_{name}", metadata={"hnsw:space": "cosine", "embedding_model": model}
-            )
+            if existing:
+                collection = self.chroma.get_collection(f"robotics_{name}")
+            else:
+                collection = self.chroma.get_or_create_collection(
+                    f"robotics_{name}", metadata={"hnsw:space": "cosine", "embedding_model": model}
+                )
             if (collection.metadata or {}).get("embedding_model") != model:
                 raise RuntimeError("Existing collection uses a different embedding model; use a new ROBOTICS_INDEX_DIR")
             self.stores[name] = ChromaVectorStore(chroma_collection=collection)

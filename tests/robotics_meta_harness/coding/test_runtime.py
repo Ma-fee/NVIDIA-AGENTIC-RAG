@@ -3,15 +3,19 @@
 
 """Real Deep Agents graph contract tests with scripted model/transport, not live autonomy evidence."""
 
+import asyncio
 import json
+import sys
 
 import pytest
 from deepagents.backends import FilesystemBackend
 from deepagents.backends.protocol import ExecuteResponse
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage
+from pydantic import Field
 
 from robotics_meta_harness.meta_harness.artifacts import BoundaryError
+from robotics_meta_harness.meta_harness.artifacts import digest
 from robotics_meta_harness.meta_harness.artifacts import private_directory
 from robotics_meta_harness.meta_harness.config import SessionRequest
 from robotics_meta_harness.meta_harness.runtime import CodingSession
@@ -22,6 +26,12 @@ from .test_boundaries import settings
 
 
 class ScriptedModel(FakeMessagesListChatModel):
+    observed: list = Field(default_factory=list, exclude=True)
+
+    def _generate(self, messages, *args, **kwargs):
+        self.observed.extend(message.content for message in messages)
+        return super()._generate(messages, *args, **kwargs)
+
     def bind_tools(self, tools, **kwargs):
         return self
 
@@ -34,6 +44,8 @@ async def test_stock_graph_recovers_errors_edits_and_evaluates_same_tree_then_re
     config = settings(tmp_path)
     evaluated = []
     repositories = []
+    command_started = asyncio.Event()
+    interrupted = asyncio.Event()
 
     class FileTestSandbox(CandidateSandbox):
         def __init__(self, root, snapshot, config, *, target, journal, resume=False):
@@ -48,7 +60,17 @@ async def test_stock_graph_recovers_errors_edits_and_evaluates_same_tree_then_re
         async def aexecute(self, command, **kwargs):
             if command == "bad command":
                 raise ValueError("recoverable command error")
-            return ExecuteResponse(output="test passed", exit_code=0)
+            if command == "long test":
+                if not interrupted.is_set():
+                    command_started.set()
+                    await interrupted.wait()
+                return ExecuteResponse(output="pending command resumed", exit_code=0)
+            assert command == "python experiment.py"
+            process = await asyncio.create_subprocess_exec(
+                sys.executable, "experiment.py", cwd=self.workspace, stdout=asyncio.subprocess.PIPE
+            )
+            output, _ = await process.communicate()
+            return ExecuteResponse(output=output.decode(), exit_code=process.returncode)
 
         async def als(self, path):
             return self.files.ls(path)
@@ -80,19 +102,26 @@ async def test_stock_graph_recovers_errors_edits_and_evaluates_same_tree_then_re
         async def development_evaluation(self, data):
             evaluated.append(data)
             path = private_directory(tmp_path / "dev-result")
-            return {"snapshot_digest": "candidate", "verdict": "no_improvement"}, path
+            return {"snapshot_digest": digest(data), "verdict": "no_improvement"}, path
 
     model = ScriptedModel(
         responses=[
             call("execute", command="bad command"),
             call("ls", path="/"),
             call("read_file", file_path="/hello.py"),
-            call("write_file", file_path="/experiment.py", content="assert True\n"),
+            call(
+                "write_file",
+                file_path="/experiment.py",
+                content="from pathlib import Path\nassert 'candidate' in Path('hello.py').read_text()\n",
+            ),
+            call("write_file", file_path="/experience/notes.md", content="Cross-session note sentinel"),
             call("edit_file", file_path="/hello.py", old_string="baseline", new_string="candidate"),
             call("execute", command="python experiment.py"),
             call("evaluate_development"),
             AIMessage(content="Candidate retained for host review."),
             AIMessage(content="Follow-up task received."),
+            call("execute", command="long test"),
+            AIMessage(content="Recovered the pending command."),
         ]
     )
     monkeypatch.setattr("robotics_meta_harness.meta_harness.runtime.CandidateSandbox", FileTestSandbox)
@@ -108,17 +137,41 @@ async def test_stock_graph_recovers_errors_edits_and_evaluates_same_tree_then_re
     assert "candidate" in (repositories[0] / "hello.py").read_text()
     assert (session.root / "checkpoint.sqlite").stat().st_mode & 0o777 == 0o600
     journal = session.journal.path.read_text()
-    assert "recoverable command error" in journal and "model.request" in journal and "tool.response" in journal
-    assert "evaluate_development" in journal
-    assert "holdout" not in [
-        item.get("name") for line in journal.splitlines() if (item := json.loads(line)).get("event") == "tool.request"
-    ]
+    assert "recoverable command error" not in journal and "model.request" in journal and "tool.response" in journal
+    assert "development.evaluated" in journal
+    assert "Improve the target project" not in journal
+    history = json.loads(session.history.path.read_text())
+    assert history["snapshot_digest"] == outcome["snapshot_id"]
+    assert (session.root / "snapshots" / f"{outcome['snapshot_id']}.tar").read_bytes() == evaluated[0]
     followup = await session.run(
         SessionRequest(session_id="coding-test", task="Do not repeat edits. Summarize current state.")
     )
     assert followup["answer"] == "Follow-up task received."
-    assert "Do not repeat edits" in session.journal.path.read_text()
+    assert "Do not repeat edits" not in session.journal.path.read_text()
     assert repositories[0] == repositories[1]
+
+    task = asyncio.create_task(session.run(SessionRequest(session_id=session.session_id, task="Run a long test.")))
+    await asyncio.wait_for(command_started.wait(), timeout=10)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    interrupted.set()
+    resumed = await session.run(SessionRequest(session_id=session.session_id))
+    assert resumed["answer"] == "Recovered the pending command."
+    assert any("pending command resumed" in str(content) for content in model.observed)
+    assert resumed["snapshot_id"] == outcome["snapshot_id"]
+
+    next_model = ScriptedModel(
+        responses=[
+            call("read_experiment_history"),
+            call("read_file", file_path="/experience/notes.md"),
+            AIMessage(content="Reused."),
+        ]
+    )
+    another = CodingSession(config, "next-coding-test", next_model, None)
+    await another.run(SessionRequest(session_id=another.session_id, task="Reuse prior work."))
+    assert any("Cross-session note sentinel" in str(content) for content in next_model.observed)
+    assert any(outcome["snapshot_id"] in str(content) for content in next_model.observed)
 
 
 async def test_holdout_opening_permanently_blocks_further_optimization(tmp_path):

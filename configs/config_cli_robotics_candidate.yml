@@ -1,5 +1,4 @@
-# Target configuration; independently runnable, editable in candidate checkouts.
-# Evaluation substitutes only the endpoint/credential/model via an external pinned gateway.
+# Editable Target profile. During trusted evaluation the candidate starts its own local Retrieval Service.
 general:
   use_uvloop: true
 
@@ -9,14 +8,14 @@ llms:
     model_name: ${TARGET_MODEL}
     base_url: ${OPENAI_BASE_URL}
     api_key: ${OPENAI_API_KEY}
-    request_timeout: 90
-    # Native model parameters belong here; do not inherit Meta model settings.
+    request_timeout: ${TARGET_REQUEST_TIMEOUT:-600}
+    # Native model parameters belong here and remain candidate controlled.
 
 function_groups:
   robotics_chunk_tools:
     _type: robotics_chunk_tools
     retrieval_url: ${ROBOTICS_RETRIEVAL_URL:-http://127.0.0.1:8765}
-    timeout_seconds: 90
+    timeout_seconds: 600
     default_top_k: 8
     section_page_size: 12
     max_content_chars: 12000
@@ -28,7 +27,7 @@ functions:
     max_tool_calls: null
     max_model_calls: null
     timeout_seconds: null
-    recursion_limit: 1000
+    recursion_limit: 10000
     recover_errors: true
 
 workflow:

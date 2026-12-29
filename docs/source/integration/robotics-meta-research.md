@@ -25,13 +25,14 @@ Host (trusted, never mounted in a candidate)
                    /workspace/repo  full candidate, writable volume, independent Git
                    /scratch         persistent experiments, logs, tool offloads
                            |
-                           +-> lease gateway -> pinned Target model / read-only retrieval APIs
+                   /corpus          host-staged read-only index / optional objects and wheels
+                           +-> lease gateway -> host-selected model resources
 
   evaluate_development tool -> freeze current candidate code
                            -> independent reset/initialized evaluation worker
                            -> candidate code on PYTHONPATH; host references stay outside
                            -> host-owned metrics + independent no-tool judge
-                           -> complete development traces available by reference
+                           -> private measurement summaries and version lineage
 
   Host-only holdout CLI -> freeze session against further optimization
                         -> baseline/candidate evaluation -> host review record
@@ -43,11 +44,14 @@ configuration and tests are all present in the candidate, not just selected snip
 scripts execute against that same filesystem. A default Target command loads its NAT configuration
 and modules from `/workspace/repo`; the host repository source is not mounted.
 
-The default benchmark still uses the host's read-only retrieval service as its corpus boundary.
-Editing that service's source in the candidate does **not** replace the host service. Agent/tool/query/
-context code is evaluated from the candidate; a candidate-hosted retrieval/index experiment requires an
-explicitly reviewed data/runtime arrangement. The sandbox also has no arbitrary internet/package-download
-access; it uses the installed read-only runtime and candidate sources.
+The default evaluation entrypoint launches **the Retrieval Service from the candidate snapshot** against
+an operator-staged offline corpus. It does not route retrieval to the host service and needs neither
+PostgreSQL nor S3. A missing/mismatched corpus fails the task or invalidates review, rather than falling
+back to the host. BM25 works with the staged SQLite index; optional dense retrieval uses the staged Chroma
+index and a host-authorized embedding resource. Local metadata is reconstructed from index occurrences;
+without a separately curated metadata bundle, original document titles and image assets may be missing.
+Image bytes are only available if deliberately packaged under `objects/`. No arbitrary internet access is
+available. Offline wheels can be supplied separately as described below.
 
 The Meta runtime never imports candidate modules into its own Python process. The existing
 Retrieval QA/QA Builder domain loop remains Target code and is independently runnable and evolvable.
@@ -98,9 +102,9 @@ again when adopting an existing container.
 Each worker runs with read-only root filesystem, `network=none`, dropped capabilities except the fixed
 helper set (`CHOWN`, `SETUID`, `SETGID`, `KILL`, `DAC_OVERRIDE`), `no-new-privileges`, memory/PID/CPU limits
 and no Docker socket. `CHOWN` is used by the trusted root helper to assign the candidate UID to workspace
-files; candidate processes execute non-root and receive no capabilities. Only a dedicated volume
-(`/data`, containing the candidate repository and scratch) and this lease's gateway directory are
-mounted. Candidate processes run as a fresh high non-root UID; trusted root helpers run via Docker exec
+files; candidate processes execute non-root and receive no capabilities. A dedicated volume
+(`/data`, containing the candidate repository and scratch), this worker's gateway directory, and an
+optional operator-staged read-only `/corpus` are mounted. Candidate processes run as a fresh high non-root UID; trusted root helpers run via Docker exec
 solely to reset/initialize/snapshot/control the worker. Candidate code cannot read lease metadata or
 signal the persistent gateway listener.
 
@@ -111,11 +115,13 @@ before links; the complete link graph is validated without following host paths.
 both validate what crosses their boundary; expansion is bounded by the configured snapshot ceiling.
 
 Host-side gateway bridges expose only the current attachment's tokenized route to its leaf gateway.
-The gateway supports OpenAI-compatible chat/responses APIs (including DeepSeek/Qwen-compatible
-deployments). Every request is pinned to `target.model`; requests for another model, remote built-in
-tools or arbitrary URLs are rejected. Provider credentials stay on the host. Native thinking/reasoning
-arguments are not fabricated or disabled. Retrieval access is limited to read APIs; ingestion is not
-proxied. Other Target wire protocols need an explicitly reviewed gateway adapter.
+The gateway supports host-pinned OpenAI-compatible chat/responses, embeddings and reranking resources.
+The target may choose only explicitly configured aliases and native parameters, including thinking and
+local function calls. Remote built-in tools, provider-side file handles and arbitrary URLs are rejected.
+Provider credentials stay on the host. Responses stream through both Unix bridges; known credentials
+are filtered across chunk boundaries, while private upstream error bodies are replaced by categorized
+errors. Optional read-only document/image routes are disabled for evaluation. Other provider protocols
+need a reviewed adapter.
 
 ### Lease lifecycle
 
@@ -128,8 +134,10 @@ proxied. Other Target wire protocols need an explicitly reviewed gateway adapter
   work volume and temporary filesystems are removed, and emptiness is verified. A reset failure
   quarantines that worker; it is never handed to another case.
 - Commands can start services that persist across later commands and paused coding sessions. A command
-  timeout or cancellation kills **all** candidate processes for that lease while preserving files; restart
-  services when continuing. Gateway attachment is absent while detached.
+  timeout kills its process group, leaving independently started services alive. Explicit cancellation/reset
+  kills all candidate processes for the lease; files remain after cancellation. Gateway attachment is absent
+  while detached. A process that deliberately escapes its command's process group may survive its timeout;
+  worker reset is the hard cleanup boundary.
 - A full pool returns an error; it never creates an extra container on demand. Expanding capacity means
   starting a new explicitly sized pool/root, not silently mutating a live one.
 - A control-plane restart adopts and verifies existing containers/volumes and cancels in-flight commands.
@@ -137,14 +145,52 @@ proxied. Other Target wire protocols need an explicitly reviewed gateway adapter
   the explicit host-only `release --discard` command to destroy a candidate workspace and recover/replace
   that worker. This is failure recovery, not a task path.
 
-Docker shares the host kernel and is not a VM boundary. Aggregate volume disk size is not hard-quotaed
-by this service; use a dedicated host/VM and storage quota for adversarial workloads. Never mount
+Docker shares the host kernel and is not a VM boundary. Workspace size is checked after each command,
+not enforced as a hard live quota; use a dedicated host/VM and a filesystem/volume quota for adversarial
+workloads. Never mount
 sensitive host paths into a candidate or remove isolation to work around Docker permission errors.
 
 ## Configuration and startup
 
 See [configuration](robotics-meta-harness-config.md). `configs/config_cli_meta_harness.yml` is host-owned;
 `configs/config_cli_robotics_candidate.yml` is editable Target code. No unverified Meta model ID is assumed.
+
+Prepare a dedicated offline index snapshot while all index and Chroma writers are stopped. The source
+index is not mounted directly: SQLite backup creates a consistent independent file; `--include-vectors`
+copies Chroma for dense search. The destination must not exist. Files are made world-readable inside the
+host filesystem because workers use distinct UIDs: choose a host-protected parent accessible only to the
+operator and do not place credentials, holdout or unrelated data in this bundle. Files must remain immutable
+through the whole session; hashes are checked before and after evaluation. Read-only bind mounts do not
+prevent a trusted host process from modifying files; use immutable storage/filesystem snapshots for strong
+assurance. The index metadata reconstruction is approximate and warrants corpus review.
+
+```bash
+uv run --no-sync python scripts/robotics/stage_corpus.py \
+  --index /path/to/offline/retrieval_index --output /path/to/new/corpus \
+  --wheels /path/to/reviewed/wheels --objects /path/to/reviewed/image-objects \
+  --documents /path/to/reviewed/documents.json
+# Optional: add --include-vectors only if embedding is provisioned and scratch space is sufficient.
+# Omit --wheels, --objects or --documents when those resources are not needed.
+export META_CORPUS_SNAPSHOT=/path/to/new/corpus
+```
+
+`--documents` accepts a reviewed JSON object keyed by ready document ID. Each value may contain `title`,
+`category`, `language`, `pages` and `source_filename`; unknown documents or fields are rejected. This file
+is copied into the frozen bundle and included in its digest. It supplies document metadata only; packaging
+image files under `objects/` does not reconstruct image-asset relationships.
+
+To rebuild candidate-only Python dependencies, a host operator may stage reviewed wheels in `corpus/wheels/`
+before starting the pool. The candidate supplies `requirements.candidate.txt` with pinned versions and hashes;
+`scripts/robotics/run_candidate.sh` installs the wheels offline into a fresh `/scratch` cache. This does not
+re-resolve the base image or install missing transitive dependencies: include and pin each needed wheel.
+The frozen source lockfiles, image identity, corpus digest, model aliases and pool configuration are recorded.
+The same immutable bundle must be configured for both the sandbox service and the host evaluator. Updating
+any file requires a new pool and session. For dense search, set `META_EMBEDDING_MODEL` to the exact model
+name recorded in the Chroma collections, and configure a gateway resource alias with that same name pointing
+to the matching deployed model. The service copies vectors to scratch on first use in each lease; missing
+collections or a model-name mismatch cause startup to fail rather than creating an empty index. Dense
+service/model provisioning, image contents, sufficient disk quota, and provider version attestation are host
+responsibilities.
 
 Build the reviewed worker image and start the service **before** any Agent invocation. The image build
 requires package downloads once; candidate containers have no network. `--target runtime` is the full
@@ -159,8 +205,9 @@ uv pip install --no-deps -e .
 docker build --target runtime --file deploy/sandbox/Dockerfile \
   -t robotics-sandbox-runtime:local .
 uv run --no-sync python -m robotics_meta_harness.sandbox_service serve \
-  --config deploy/sandbox/service.yml
+  --config deploy/sandbox/service.yml --root /tmp/robotics-sandbox-new
 # In another terminal, inspect the prewarmed pool:
+export META_SANDBOX_SOCKET=/tmp/robotics-sandbox-new/control.sock
 uv run --no-sync python -m robotics_meta_harness.sandbox_service status
 ```
 
@@ -180,7 +227,7 @@ config) for both service clients and Agent commands. Exiting a coding process me
 set -a; . deploy/.env; set +a
 unset ALL_PROXY all_proxy
 # Set META_MODEL/META_API_KEY, JUDGE_MODEL/JUDGE_API_KEY, TARGET_MODEL/TARGET_API_KEY/
-# TARGET_BASE_URL, META_DEVELOPMENT_DATASET and META_HOLDOUT_DATASET in the private environment.
+# TARGET_BASE_URL, META_CORPUS_SNAPSHOT, META_DEVELOPMENT_DATASET and META_HOLDOUT_DATASET privately.
 uv run --no-sync nat validate --config_file configs/config_cli_meta_harness.yml
 uv run --no-sync python -m robotics_meta_harness.meta_harness run \
   --session coding-001 \
@@ -197,8 +244,8 @@ uv run --no-sync python -m robotics_meta_harness.sandbox_service release \
 `baseline_ref` must point to a committed revision containing the standalone Target entrypoint/config.
 Only committed files are exported; uncommitted user changes and ignored credentials are never copied.
 Choose a reviewed baseline revision. The host worktree is not modified by the Meta Agent.
-Resume by using the same session ID and a **new task message**. Configuration, frozen baseline and datasets
-must match. External SIGINT/SIGTERM is the cancellation mechanism; there is no HTTP-request-derived task deadline.
+Resume with the same session ID: omit `--task` to resume pending LangGraph work, or supply a new
+`--task` after a completed turn. Configuration, frozen baseline, corpus and datasets must match. External SIGINT/SIGTERM is the cancellation mechanism; there is no HTTP-request-derived task deadline.
 NAT remains an alternative entrypoint:
 
 ```bash
@@ -206,11 +253,13 @@ uv run --no-sync nat run --config_file configs/config_cli_meta_harness.yml \
   --input '{"session_id":"coding-001","task":"Continue from the current candidate and verify it."}'
 ```
 
-There is no Meta tool-call, model-call, evaluation-count or optimization-round quota. `recursion_limit: 1000`
+There is no Meta tool-call, model-call, evaluation-count or optimization-round quota. `recursion_limit: 10000`
 is the configurable graph safety ceiling, not a requested iteration count. Native reasoning parameters
-are passed to the configured provider adapter without a custom thinking prompt/budget. Statistics include
-model/tool calls, token usage when supplied, elapsed time and full gateway I/O. Monetary cost is not inferred
-without a trusted price table.
+are passed through. The private Journal records event categories and counts, not questions, answers,
+retrieved content, tool arguments or provider exception text. `/experience/` is an independent writable
+Deep Agents filesystem for the optimizer's own notes and skills across sessions, not a trusted record and
+not mounted in Target workers. `read_experiment_history` exposes development metrics and snapshot lineage,
+never holdout results.
 
 ### Standalone Target
 
@@ -241,17 +290,21 @@ No fixed twenty-case limit. Identity/question overlap is rejected. Semantic over
 reference correctness still require trusted data curation: an automated equality check cannot prove
 historical independence. The host freezes the datasets for the session and rejects changes on resume.
 
-Only `question` enters a fresh Target process. References and judge instructions remain host-side.
-Candidate stdout is a JSON object with `answer` and `citations`; it does not supply trusted scores.
-Failed cases remain in the denominator. Execution/protocol/judge/access faults invalidate acceptance.
-The gate requires citation-recall improvement and no contract/judge regression relative to the frozen
-baseline. Citation membership is a proxy; independent semantic judgment and trusted review are still necessary.
-Model aliases which the provider silently re-points are not immutable versions; operators must use and
-attest an immutable deployed revision for meaningful comparisons.
+Only the question enters a fresh Target process. References and judge instructions remain host-side.
+Candidate stdout contains `answer` and `citations`, never trusted scores. Citation IDs are checked against
+host-side corpus data; changed chunk IDs can include `citation_evidence` mapping to an original `source_id`
+and exact `excerpt`. The independent judge assesses correctness, completeness, groundedness and citation
+quality against verified evidence. These are model judgments, not proofs. Failures stay in the denominator;
+provider/measurement and access failures invalidate acceptance, while successfully recovered upstream errors
+are counted. The host configures a primary metric, direction and optional non-regression metrics; default is
+judge accept rate with reliability and task-success guardrails. Input/output/reasoning token totals and
+estimated cost are null unless all required provider usage and host prices are available. Target-reported tool
+counts are labeled untrusted and cannot be chosen as an acceptance objective. Model aliases can still be
+silently repointed; operators must attest immutable provider revisions.
 
-The Meta sees development reports/traces and its public context through paginated observations and
-`/scratch/evaluations/`. Full content is not all injected into the initial prompt. Host records are private
-0600 files in 0700 directories; credentials are redacted. Candidate logs and experiments live in `/scratch`.
+Development reports contain metrics and identities, not question, answer, retrieval body or provider
+exception. Host records are private 0600 files in 0700 directories. Candidate-owned experimental logs live
+in `/scratch`; the host journal is separate.
 
 Only the host can open holdout:
 

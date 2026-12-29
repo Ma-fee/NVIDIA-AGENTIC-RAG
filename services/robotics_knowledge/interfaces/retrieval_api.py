@@ -4,7 +4,9 @@
 
 from __future__ import annotations
 
+import mimetypes
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Literal
 
 import httpx
@@ -23,10 +25,9 @@ from robotics_knowledge.domain.errors import ValidationError
 from robotics_knowledge.domain.models import RetrievalOptions
 from robotics_knowledge.infrastructure.config import Settings
 from robotics_knowledge.infrastructure.embeddings import SiliconFlowEmbedder
+from robotics_knowledge.infrastructure.local_catalog import LocalCatalog
 from robotics_knowledge.infrastructure.local_index import ChromaVectorIndex
 from robotics_knowledge.infrastructure.local_index import SqliteIndexCatalog
-from robotics_knowledge.infrastructure.postgres import PostgresCatalog
-from robotics_knowledge.infrastructure.s3 import S3ObjectStore
 
 
 class IngestionRequest(BaseModel):
@@ -65,6 +66,22 @@ class ChunkSampleRequest(BaseModel):
     limit: int = Field(default=20, ge=1, le=100)
 
 
+class LocalImageObjects:
+    """Only files explicitly packaged as image objects are available offline."""
+
+    def __init__(self, root: Path):
+        self.root = root.resolve()
+
+    def read_bytes(self, key: str) -> bytes:
+        path = (self.root / key).resolve()
+        if not path.is_relative_to(self.root) or not path.is_file() or not self.content_type(key).startswith("image/"):
+            raise NotFoundError("Image is not included in the offline corpus")
+        return path.read_bytes()
+
+    def content_type(self, key: str) -> str:
+        return mimetypes.guess_type(key)[0] or "application/octet-stream"
+
+
 def _error(status_code: int, message: str) -> JSONResponse:
     return JSONResponse(status_code=status_code, content={"detail": message})
 
@@ -74,10 +91,21 @@ def create_app(settings: Settings | None = None, transport=None, catalog=None, o
 
     @asynccontextmanager
     async def lifespan(app):
-        async with httpx.AsyncClient(transport=transport, follow_redirects=False) as client:
+        async with httpx.AsyncClient(
+            transport=transport, follow_redirects=False, trust_env=not resolved.local_catalog
+        ) as client:
+            local_mode = resolved.local_catalog
+            if not local_mode:
+                from robotics_knowledge.infrastructure.postgres import PostgresCatalog
+                from robotics_knowledge.infrastructure.s3 import S3ObjectStore
+
             embedder = SiliconFlowEmbedder(resolved, client)
-            index = SqliteIndexCatalog(resolved.index_dir / "catalog.sqlite3")
-            vectors = ChromaVectorIndex(resolved.index_dir / "chroma", resolved.embed_model)
+            index = SqliteIndexCatalog(resolved.index_dir / "catalog.sqlite3", read_only=local_mode)
+            vectors = None
+            if not local_mode or resolved.embedding_configured:
+                vectors = ChromaVectorIndex(
+                    resolved.vector_dir or resolved.index_dir / "chroma", resolved.embed_model, existing=local_mode
+                )
             app.state.service = RetrievalService(
                 options=RetrievalOptions(
                     model=resolved.embed_model,
@@ -86,8 +114,14 @@ def create_app(settings: Settings | None = None, transport=None, catalog=None, o
                     embedding_configured=resolved.embedding_configured,
                     public_base_url=resolved.public_base_url,
                 ),
-                catalog=catalog or PostgresCatalog(resolved.database_url),
-                objects=objects or S3ObjectStore(resolved),
+                catalog=catalog
+                or (
+                    LocalCatalog(resolved.index_dir / "catalog.sqlite3")
+                    if local_mode
+                    else PostgresCatalog(resolved.database_url)
+                ),
+                objects=objects
+                or (LocalImageObjects(resolved.data_root / "objects") if local_mode else S3ObjectStore(resolved)),
                 embedder=embedder,
                 index=index,
                 vectors=vectors,
@@ -104,7 +138,7 @@ def create_app(settings: Settings | None = None, transport=None, catalog=None, o
 
     @app.get("/health")
     async def health():
-        return app.state.service.health()
+        return {**app.state.service.health(), **({"storage": "offline-index"} if resolved.local_catalog else {})}
 
     @app.get("/documents")
     async def documents():
@@ -120,6 +154,8 @@ def create_app(settings: Settings | None = None, transport=None, catalog=None, o
 
     @app.post("/ingestions", status_code=202)
     async def start_ingestion(request: IngestionRequest):
+        if resolved.local_catalog:
+            return _error(403, "Offline corpus is read-only")
         return await app.state.service.start_ingestion(request.document_id)
 
     @app.get("/ingestions/{job_id}")
@@ -146,7 +182,11 @@ def create_app(settings: Settings | None = None, transport=None, catalog=None, o
             document_id=request.document_id,
             section_id=request.section_id,
             include_descendants=request.include_descendants,
-            ranking=request.ranking,
+            ranking=(
+                "bm25"
+                if resolved.local_catalog and not resolved.embedding_configured and request.ranking == "hybrid"
+                else request.ranking
+            ),
             exclude_chunk_ids=set(request.exclude_chunk_ids),
         )
 

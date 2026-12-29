@@ -12,6 +12,7 @@ from typing import Annotated
 from typing import Any
 from typing import TypedDict
 
+from httpx import TransportError
 from langchain_core.messages import HumanMessage
 from langchain_core.messages import SystemMessage
 from langchain_core.messages import ToolMessage
@@ -20,6 +21,8 @@ from langgraph.graph import END
 from langgraph.graph import START
 from langgraph.graph import StateGraph
 from langgraph.graph.message import add_messages
+from openai import APIConnectionError
+from openai import APIStatusError
 
 from .contracts import HarnessComponents
 from .contracts import run_hooks
@@ -61,7 +64,7 @@ class AgentLoop:
         max_tool_calls: int | None = None,
         max_model_calls: int | None = None,
         timeout_seconds: float | None = None,
-        recursion_limit: int = 1000,
+        recursion_limit: int = 10000,
         recover_errors: bool = False,
         max_input_chars: int = 10000,
         components: HarnessComponents | None = None,
@@ -123,13 +126,24 @@ class AgentLoop:
                 response = await self.model_for_state(state).ainvoke(state["messages"])
                 await run_hooks(self.components.hooks, "after_model", model_calls, response)
             except Exception as exc:  # noqa: BLE001 - never expose provider details
-                reason = "model_error"
+                transient = isinstance(exc, (APIConnectionError, TransportError)) or (
+                    isinstance(exc, APIStatusError) and (exc.status_code in {408, 429} or exc.status_code >= 500)
+                )
+                event = {"type": "model_error", "error_type": type(exc).__name__}
+                if self.recover_errors and transient:
+                    previous = 0
+                    for entry in reversed(state["events"]):
+                        if entry.get("type") != "model_error":
+                            break
+                        previous += 1
+                    await asyncio.sleep(min(30, 2 ** min(previous, 5)))
+                    return {"model_calls": model_calls, "events": [*state["events"], event], "tool_call_batch": []}
                 return {
                     "model_calls": model_calls,
-                    "events": [*state["events"], {"type": "model_error", "error_type": type(exc).__name__}],
+                    "events": [*state["events"], event],
                     "terminal": True,
                     "status": "error",
-                    "termination_reason": reason,
+                    "termination_reason": "model_error",
                 }
 
             calls = getattr(response, "tool_calls", None) or []

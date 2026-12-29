@@ -79,6 +79,20 @@ def limits(max_file: int) -> None:
     os.umask(0o077)
 
 
+def workspace_size() -> int:
+    total = 0
+    for root in (Path("/workspace/repo"), Path("/scratch")):
+        for directory, _names, files in os.walk(root, followlinks=False):
+            for name in files:
+                path = Path(directory) / name
+                try:
+                    if not path.is_symlink():
+                        total += path.stat().st_size
+                except OSError:
+                    continue
+    return total
+
+
 def execute(request: dict, uid: int, payload: bytes) -> tuple[dict, bytes]:
     seconds, maximum = request["timeout"], request["max_file_bytes"]
     # Each control invocation is a separate process, so limits cannot race another command.
@@ -88,13 +102,14 @@ def execute(request: dict, uid: int, payload: bytes) -> tuple[dict, bytes]:
         "HOME": "/scratch",
         "LANG": "C.UTF-8",
         "PYTHONDONTWRITEBYTECODE": "1",
-        "PYTHONPATH": "/tmp/candidate-imports:/workspace/repo/src:/workspace/repo/services",
+        "PYTHONPATH": "/workspace/repo/src:/workspace/repo/services:/tmp/candidate-imports",
         # Candidate placeholder only; host gateway injects the real credential.
         "OPENAI_API_KEY": "sandbox-gateway",  # pragma: allowlist secret
         "TARGET_MODEL": "host-pinned",
         "OPENAI_BASE_URL": f"http://127.0.0.1:18080/{request.get('gateway_token', 'unattached')}/model/v1",
-        "ROBOTICS_RETRIEVAL_URL": f"http://127.0.0.1:18080/{request.get('gateway_token', 'unattached')}/retrieval",
-        "TARGET_REQUEST_TIMEOUT": str(seconds),
+        "META_DOCUMENTS_URL": f"http://127.0.0.1:18080/{request.get('gateway_token', 'unattached')}/retrieval",
+        "META_CORPUS_ROOT": "/corpus",
+        "META_EMBEDDING_MODEL": request.get("embedding_model") or "",
     }
     command = "umask 077\npython -I /opt/robotics-runner/bootstrap.py || exit $?\n" + request["command"]
     with tempfile.TemporaryFile() as output:
@@ -114,16 +129,22 @@ def execute(request: dict, uid: int, payload: bytes) -> tuple[dict, bytes]:
             process.communicate(input=payload, timeout=seconds)
             code = process.returncode
         except subprocess.TimeoutExpired:
-            # Kill escaped descendants too. Existing files survive, but candidate services must restart.
-            kill_candidates(uid)
+            # Stop this command's process group while independent services from prior commands continue.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
             process.wait()
             code = 124
+        if workspace_size() > request["max_workspace_bytes"]:
+            code = 122
         output.seek(0)
-        data = output.read(maximum)
-    return {"exit_code": code, "truncated": len(data) >= maximum}, data
+        data = output.read(request["max_output_bytes"] + 1)
+    truncated = len(data) > request["max_output_bytes"]
+    return {"exit_code": code, "truncated": truncated}, data[: request["max_output_bytes"]]
 
 
-def freeze_snapshot(uid: int, maximum: int) -> bytes:
+def freeze_snapshot(uid: int, maximum: int, snapshot_timeout: int) -> bytes | None:
     stopped = set()
     try:
         for _ in range(100):
@@ -161,6 +182,16 @@ def freeze_snapshot(uid: int, maximum: int) -> bytes:
                     "--numeric-owner",
                     "--hard-dereference",
                     "--exclude=./.git",
+                    "--exclude=./.venv",
+                    "--exclude=__pycache__",
+                    "--exclude=.pytest_cache",
+                    "--exclude=.ruff_cache",
+                    "--exclude=.mypy_cache",
+                    "--exclude=.cache",
+                    "--exclude=logs",
+                    "--exclude=*.log",
+                    "--exclude=.coverage",
+                    "--exclude=htmlcov",
                     "-C",
                     "/workspace/repo",
                     "-cf",
@@ -169,11 +200,11 @@ def freeze_snapshot(uid: int, maximum: int) -> bytes:
                 ],
                 stdout=output,
                 stderr=subprocess.DEVNULL,
-                timeout=60,
+                timeout=snapshot_timeout,
                 check=False,
             )
             if process.returncode or output.tell() > maximum:
-                raise RuntimeError("candidate snapshot failed or exceeded the resource ceiling")
+                return None
             output.seek(0)
             return output.read()
     finally:
@@ -218,7 +249,8 @@ def control(request: dict, payload: bytes) -> tuple[dict, bytes]:
     if action == "execute":
         return execute(request, uid, payload)
     if action == "snapshot":
-        return {"ok": True}, freeze_snapshot(uid, request["max_snapshot_bytes"])
+        snapshot = freeze_snapshot(uid, request["max_snapshot_bytes"], request["snapshot_timeout"])
+        return ({"snapshot_unavailable": True}, b"") if snapshot is None else ({"ok": True}, snapshot)
     raise ValueError("unsupported worker action")
 
 

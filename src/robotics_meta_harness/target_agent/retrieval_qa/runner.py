@@ -111,7 +111,7 @@ class RetrievalQARunner(AgentLoop):
         max_tool_calls: int | None = 5,
         max_model_calls: int | None = 8,
         timeout_seconds: float | None = 120,
-        recursion_limit: int = 1000,
+        recursion_limit: int = 10000,
         recover_errors: bool = False,
         components: HarnessComponents | None = None,
         runtime: Any | None = None,

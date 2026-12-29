@@ -9,14 +9,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends bash git socat 
     && ln -s /data/repo /workspace/repo && ln -s /data/scratch /scratch
 COPY src/robotics_meta_harness/sandbox_service/worker.py /opt/robotics-runner/worker.py
 COPY src/robotics_meta_harness/meta_harness/bootstrap.py /opt/robotics-runner/bootstrap.py
-LABEL robotics.sandbox.protocol="1"
+LABEL robotics.sandbox.protocol="2"
 ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/usr/local/bin/python", "-I", "/opt/robotics-runner/worker.py", "idle"]
 
 # Resolve the existing frozen workspace in a build stage. No host .venv or .env is copied.
 FROM worker AS dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential \
     && rm -rf /var/lib/apt/lists/* \
-    && python -m pip install --no-cache-dir uv
+    && python -m pip install --no-cache-dir uv==0.14.0
 WORKDIR /build
 COPY pyproject.toml uv.lock README.md LICENSE LICENSE-THIRD-PARTY ./
 COPY src/ ./src/
@@ -38,4 +38,5 @@ RUN uv sync --frozen \
 # root/source modules MUST resolve to the actual candidate, never an installed baseline copy.
 FROM worker AS runtime
 COPY --from=dependencies /opt/venv /opt/venv
+COPY --from=dependencies /usr/local/bin/uv /usr/local/bin/uv
 ENV PATH="/opt/venv/bin:/usr/local/bin:/usr/bin:/bin"
