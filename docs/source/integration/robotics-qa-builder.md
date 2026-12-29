@@ -14,9 +14,10 @@ The agent has no filesystem, PDF, MinerU, PostgreSQL, or object storage tool. It
 - `list_sections(document_id)` lists section headings, hierarchy, and pages for navigation.
 - `search_chunks(query, top_k, document_id, section_id, include_descendants)` runs hybrid search and can
   restrict results to a document or section. A section requires a document; descendants are included by default.
-The model returns candidate JSON after exploration. The workflow validates nonempty questions and answers,
-rejects duplicate questions and evidence IDs that were not returned during the current run, then writes the
-accepted candidates. Search returns curated indexed chunks with a stable index item ID, text, document ID,
+The model returns candidate JSON after exploration; the parser also accepts a JSON object wrapped in a code fence
+or surrounding text. The workflow validates nonempty questions and answers, rejects duplicate questions and evidence
+IDs that were not returned during the current run, then writes the accepted candidates. Search returns curated indexed
+chunks with a stable index item ID, text, document ID,
 and page list. Document and section metadata are discovery aids, not evidence.
 
 ## Dataset output
@@ -53,4 +54,5 @@ private SQLite file to enable it. With checkpointing enabled, submit JSON input 
 ```
 
 Requests with the same session ID resume the same LangGraph thread and its observed chunk evidence. Candidate
-dataset files are stored under a session-specific subdirectory of `output_directory`.
+dataset files are stored under a session-specific subdirectory of `output_directory`. With checkpointing disabled,
+a session ID still selects that subdirectory, but each invocation starts with fresh graph state.

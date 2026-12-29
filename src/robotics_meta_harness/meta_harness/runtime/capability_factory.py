@@ -11,7 +11,6 @@ from langchain_core.tools import BaseTool
 
 from ..memory.case_store import StateStore
 from .capabilities.diagnosis import diagnosis_tools
-from .capabilities.experiments import experiment_tools
 from .capabilities.governance import governance_tools
 from .capabilities.memory import memory_tools
 from .capabilities.planning import planning_tools
@@ -24,7 +23,6 @@ def build_capability_tools(
     *,
     state_store: StateStore,
     target_context,
-    retrieval_url: str,
     builder,
     llm,
     tool_group,
@@ -44,7 +42,6 @@ def build_capability_tools(
         *diagnosis_tools(state_store),
         *planning_tools(target_context, research_model, approvals, state_store, evolution_root),
         *registered_research_tools,
-        *experiment_tools(state_store, retrieval_url, approvals),
         *snapshot_tools(evolution_root, case_id=state_store.case_id),
         *trial_tools(
             state_store,

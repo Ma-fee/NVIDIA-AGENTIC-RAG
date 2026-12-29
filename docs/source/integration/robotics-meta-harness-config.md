@@ -59,7 +59,7 @@ functions:
 | `max_model_calls` | 该 Agent 的模型调用预算。 |
 | `timeout_seconds` | 该 Agent 的单次运行超时。 |
 
-Filesystem 工具由 DeepAgents 的 `FilesystemMiddleware` 和 `FilesystemBackend` 提供。Meta Harness 不实现文件操作工具。配置 `execute` 时，宿主还必须提供支持执行的 DeepAgents backend，并承担对应权限边界。
+Filesystem 工具由 `robotics_meta_harness.harness.framework_tools` 暴露，底层使用 DeepAgents `FilesystemBackend` 的虚拟根路径约束。当前不提供 shell `execute` 工具；宿主需要执行能力时必须显式设计并承担权限边界。
 
 Skill 只能追加任务指导，不能扩大工具列表、绕过审批或改变预算。Controller 与 specialist 仍然拥有独立的 AgentLoop、工具注册和调用预算。
 

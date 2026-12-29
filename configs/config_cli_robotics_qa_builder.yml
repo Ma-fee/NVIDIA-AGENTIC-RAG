@@ -29,7 +29,7 @@ functions:
     max_candidates: ${ROBOTICS_QA_MAX_CANDIDATES:-10}
     recursion_limit: 80
     search_top_k: 8
-    timeout_seconds: 30
+    timeout_seconds: 90
     max_content_chars: 12000
     # Optional LangGraph conversation persistence. Set this to a private SQLite path to enable it.
     # checkpoint_path: ${ROBOTICS_QA_CHECKPOINT_PATH}

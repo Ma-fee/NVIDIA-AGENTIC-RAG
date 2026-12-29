@@ -15,24 +15,6 @@ from .agent_loop import AgentLoop
 from .contracts import HarnessComponents
 
 
-def compile_tool_agent(components: HarnessComponents, *, name: str, system_prompt: str | None = None) -> AgentLoop:
-    """Compatibility wrapper returning the shared AgentLoop."""
-    prompt = system_prompt if system_prompt is not None else components.prompt_context.system_prompt()
-    return build_agent_loop(
-        model=components.model,
-        prompt=prompt,
-        tools=components.tool_registry.tools(),
-        components=components,
-        max_model_calls=12,
-        max_tool_calls=8,
-    )
-
-
-def tool_agent_components(*, model: Any, prompt: str, tools: list[Any]) -> HarnessComponents:
-    """Build standard components while retaining host supplied tool boundaries."""
-    return HarnessComponents.defaults(model=model, prompt=prompt, tools=tools)
-
-
 def build_agent_loop(
     *,
     model: Any,

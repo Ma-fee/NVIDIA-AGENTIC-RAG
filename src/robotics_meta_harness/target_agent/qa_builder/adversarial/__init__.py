@@ -1,4 +1,4 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Registered diagnostic and candidate experiment definitions."""
+"""Adversarial QA challenge, solver attempts, and independent judgment."""

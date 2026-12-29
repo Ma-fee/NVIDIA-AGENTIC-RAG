@@ -21,18 +21,16 @@ from nat.cli.register_workflow import register_function
 from nat.data_models.component_ref import LLMRef
 from nat.data_models.function import FunctionBaseConfig
 from robotics_meta_harness.common.prompts import load_prompt
-from robotics_meta_harness.common.prompts import load_prompt as load_common_prompt
 from robotics_meta_harness.common.prompts import render_prompt_template
-from robotics_meta_harness.common.prompts import render_prompt_template as render_common_prompt
 from robotics_meta_harness.harness.contracts import HarnessComponents
 from robotics_meta_harness.harness.contracts import StaticToolRegistry
 from robotics_meta_harness.harness.contracts import ToolExecutionEnvironment
-from robotics_meta_harness.target_agent.retrieval_qa.runner import RetrievalQARunner
 
+from .adversarial.config import AdversarialQAGameConfig
+from .adversarial.config import GameRequest
+from .adversarial.runtime import build_game_factory
 from .artifacts import output_directory
 from .chunks import ChunkSearchClient
-from .game import AdversarialQAGame
-from .game import build_game_builder
 from .runner import QABuilderRunner
 
 DEFAULT_RETRIEVAL_URL = "http://127.0.0.1:8765"
@@ -54,23 +52,6 @@ class QABuilderAgentConfig(FunctionBaseConfig, name="qa_builder_agent"):
         default=None,
         description="Optional private SQLite path for LangGraph checkpoints; disabled unless explicitly configured",
     )
-
-
-class AdversarialQAGameConfig(FunctionBaseConfig, name="qa_adversarial_game"):
-    """Configure the two-agent QA generation game."""
-
-    llm: LLMRef
-    tool_group: str = "robotics_chunk_tools"
-    retrieval_url: str = DEFAULT_RETRIEVAL_URL
-    output_directory: str = "artifacts_out_meta/qa_game"
-    max_rounds: int = Field(default=10, ge=1, le=100)
-    target_samples: int = Field(default=5, ge=1, le=1000)
-    max_follow_ups: int = Field(default=2, ge=0, le=20)
-    search_top_k: int = Field(default=8, ge=1, le=50)
-    timeout_seconds: float = Field(default=120.0, gt=0)
-    max_content_chars: int = Field(default=12000, ge=100)
-    max_tool_calls: int = Field(default=16, ge=1, le=50)
-    max_model_calls: int = Field(default=12, ge=1, le=100)
 
 
 class QABuilderWorkflowConfig(FunctionBaseConfig, name="qa_builder_workflow"):
@@ -209,7 +190,7 @@ async def qa_builder_agent(config: QABuilderAgentConfig, builder: Builder):
                 timeout_seconds=config.timeout_seconds,
                 checkpointer=checkpointer,
             )
-            result = await runner.run(query, session_id=session_id)
+            result = await runner.run(query, session_id=session_id if checkpointer is not None else None)
         return f"Generated candidates: {result['generated_candidates']}"
 
     yield FunctionInfo.from_fn(
@@ -220,99 +201,33 @@ async def qa_builder_agent(config: QABuilderAgentConfig, builder: Builder):
 
 @register_function(config_type=AdversarialQAGameConfig, framework_wrappers=[LLMFrameworkEnum.LANGCHAIN])
 async def qa_adversarial_game(config: AdversarialQAGameConfig, builder: Builder):
-    """Run the QA Builder versus Retrieval QA adversarial data generation game."""
-    llm = await builder.get_llm(config.llm, wrapper_type=LLMFrameworkEnum.LANGCHAIN)
-    client = ChunkSearchClient(config.retrieval_url, config.timeout_seconds, config.max_content_chars)
-
-    @tool("list_documents")
-    async def list_documents() -> str:
-        """List ready documents available for challenge generation."""
-        return await client.list_documents()
-
-    @tool("list_sections")
-    async def list_sections(document_id: str) -> str:
-        """List document sections for selecting a grounded challenge."""
-        return await client.list_sections(document_id)
-
-    @tool("search_chunks_hybrid")
-    async def search_chunks_hybrid(query: str, top_k: int | None = None) -> str:
-        """Search text and table chunks with hybrid ranking."""
-        return await client.search(query, top_k or config.search_top_k, ranking="hybrid")
-
-    @tool("read_section_chunks")
-    async def read_section_chunks(document_id: str, section_id: str, offset: int = 0, limit: int = 12) -> str:
-        """Read ordered evidence chunks from a selected section."""
-        return await client.read_section(document_id, section_id, offset, limit, True)
-
-    builder_tools = [list_documents, list_sections, search_chunks_hybrid, read_section_chunks]
-    builder_prompt = (
-        "You are the QA Builder in a two-agent adversarial game. In challenge mode, use the registered retrieval "
-        "tools to inspect the curated document store, then return only JSON with question, expected_answerability, "
-        "reference_chunk_ids, and challenge. The reference IDs must be chunks observed in this run. In judge mode, "
-        "inspect the supplied sanitized Retrieval QA result and return only JSON with accepted, reason, and "
-        "needs_follow_up. Accept only answers supported by the declared observed evidence and valid citations. "
-        "Use at most a few retrieval calls per challenge; once one or two supporting chunks are found, stop "
-        "searching and emit the challenge JSON."
-    )
-    builder_components = HarnessComponents.defaults(model=llm, prompt=builder_prompt, tools=builder_tools)
-    builder_components = HarnessComponents(
-        **{
-            **builder_components.__dict__,
-            "tool_registry": StaticToolRegistry(
-                tuple(builder_tools),
-                budgeted_names=frozenset(item.name for item in builder_tools),
-                classes={item.name: "tool" for item in builder_tools},
-            ),
-            "execution_environment": ToolExecutionEnvironment({item.name: item for item in builder_tools}),
-        }
-    )
-    qa_builder = build_game_builder(
-        llm,
-        builder_tools,
-        builder_prompt,
-        components=builder_components,
-        max_tool_calls=config.max_tool_calls,
-        max_model_calls=config.max_model_calls,
-        timeout_seconds=config.timeout_seconds,
-    )
-
-    all_tools = await builder.get_tools(tool_names=[config.tool_group], wrapper_type=LLMFrameworkEnum.LANGCHAIN)
-    group = config.tool_group
-    required = {f"{group}__{suffix}" for suffix in ("search_chunks_hybrid", "list_sections", "read_section_chunks")}
-    retrieval_tools = [item for item in all_tools if item.name in required]
-    if {item.name for item in retrieval_tools} != required:
-        raise ValueError("adversarial game requires hybrid search, list sections and section read tools")
-    retrieval_prompt = render_common_prompt(
-        load_common_prompt(Path(__file__).parent.parent / "retrieval_qa" / "prompts", "agent"),
-        decision_instructions="Answer the challenge using only observed evidence and cite observed chunk IDs.",
-    )
-    retrieval_qa = RetrievalQARunner(
-        llm,
-        retrieval_tools,
-        retrieval_prompt,
-        evidence_tools={f"{group}__search_chunks_hybrid", f"{group}__read_section_chunks"},
-        max_tool_calls=config.max_tool_calls,
-        max_model_calls=config.max_model_calls,
-        timeout_seconds=config.timeout_seconds,
-    )
+    """Adapt a bounded request to the isolated two-agent game runtime."""
+    create_game = await build_game_factory(config, builder)
 
     async def run(request: object) -> str:
-        payload = json.loads(request) if isinstance(request, str) and request.lstrip().startswith("{") else {}
-        if not isinstance(payload, dict) or not isinstance(payload.get("topic"), str):
-            return json.dumps({"status": "error", "termination_reason": "topic_required"})
-        game = AdversarialQAGame(
-            qa_builder,
-            retrieval_qa,
-            output_directory=output_directory(config.output_directory, None),
-            max_rounds=int(payload.get("max_rounds", config.max_rounds)),
-            target_samples=int(payload.get("target_samples", config.target_samples)),
-            max_follow_ups=config.max_follow_ups,
-        )
-        result = await game.run(payload["topic"])
+        try:
+            payload = GameRequest.model_validate_json(request)
+        except (TypeError, ValueError):
+            return json.dumps({"status": "error", "termination_reason": "invalid_game_request"})
+        max_rounds = payload.max_rounds if payload.max_rounds is not None else config.max_rounds
+        target_samples = payload.target_samples if payload.target_samples is not None else config.target_samples
+        if max_rounds > config.max_rounds or target_samples > config.target_samples:
+            return json.dumps({"status": "error", "termination_reason": "game_limit_exceeded"})
+        try:
+            game = create_game(
+                output_directory=output_directory(config.output_directory, payload.session_id, reject_symlinks=True),
+                max_rounds=max_rounds,
+                target_samples=target_samples,
+            )
+            result = await game.run(payload.topic)
+        except FileExistsError:
+            return json.dumps({"status": "error", "termination_reason": "game_artifact_conflict"})
+        except (OSError, ValueError):
+            return json.dumps({"status": "error", "termination_reason": "game_integrity_error"})
         return result.model_dump_json()
 
     yield FunctionInfo.from_fn(
-        run, description="Generate reviewable QA through QA Builder versus Retrieval QA interaction."
+        run, description="Generate pending-review QA with pre-answer standards and an isolated Builder judge mode."
     )
 
 

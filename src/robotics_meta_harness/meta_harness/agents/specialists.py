@@ -19,9 +19,6 @@ from robotics_meta_harness.harness.contracts import HarnessComponents
 
 from ..configuration import AgentAssemblyConfig
 from ..configuration import load_agent_prompt
-from ..runtime.candidate_snapshots import save_candidate_snapshot
-
-_save_candidate_snapshot = save_candidate_snapshot
 
 ROLE_DESCRIPTIONS = {
     "diagnostician": "Investigates structural failures and returns competing falsifiable hypotheses.",
@@ -49,9 +46,6 @@ def _prompts(prompts_dir: Path) -> dict[str, str]:
 def build_specialist_agents(
     *,
     model: BaseChatModel,
-    workspace_root: Path,
-    evolution_root: Path,
-    approvals: dict[str, bool],
     agent_tools: Mapping[str, list[BaseTool]] | None = None,
     middleware: list[Any] | None = None,
     max_tool_calls: int = 8,
@@ -61,13 +55,7 @@ def build_specialist_agents(
     prompt_base_directory: Path | None = None,
     prompt_values: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build independent AgentLoops from role prompts and externally supplied tools.
-
-    The path and approval arguments remain part of the assembly contract so a host can
-    use them while constructing tools. This function itself never creates filesystem,
-    Bash, retrieval, research, or delegation tools.
-    """
-    del workspace_root, evolution_root, approvals
+    """Build independent AgentLoops from role prompts and externally supplied tools."""
     supplied = agent_tools or {}
     specs = agent_specs or {}
     prompts = _prompts(Path(__file__).parent.parent / "prompts")

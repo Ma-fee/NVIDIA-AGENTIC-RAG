@@ -13,9 +13,11 @@ from pathlib import Path
 from typing import Any
 
 
-def output_directory(base_directory: str | Path, session_id: str | None) -> Path:
-    """Resolve the pending-review directory for one optional checkpoint thread."""
+def output_directory(base_directory: str | Path, session_id: str | None, *, reject_symlinks: bool = False) -> Path:
+    """Resolve a session output directory; games reject symlink ancestors before creating anything."""
     path = Path(base_directory).expanduser()
+    if reject_symlinks and any(parent.is_symlink() for parent in (path, *path.parents)):
+        raise ValueError("game output directory cannot contain symlinks")
     if session_id is not None:
         session_key = hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:16]
         path = path / f"session-{session_key}"
@@ -27,6 +29,8 @@ def write_dataset(
     directory: Path,
     questions: list[dict[str, Any]],
     rejected_questions: list[dict[str, Any]] | None = None,
+    *,
+    game_artifacts: bool = False,
 ) -> None:
     """Write accepted QA and separately retain rejected questions with declared evidence."""
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -66,6 +70,16 @@ def write_dataset(
             json.dump(rejected_questions, handle, ensure_ascii=False, indent=2)
             handle.write("\n")
         metadata.update(rejected_sample_count=len(rejected_questions), rejected_questions=rejected_path.name)
+    if game_artifacts:
+        metadata.update(
+            schema_version=3,
+            game="game.json",
+            game_result="game_result.json",
+            challenges="challenges/",
+            attempts="attempts/",
+            challenge_reports="challenge_reports/",
+            curriculum="curriculum.json",
+        )
     with open_output(dataset_path) as handle:
         json.dump(metadata, handle, ensure_ascii=False, indent=2)
         handle.write("\n")

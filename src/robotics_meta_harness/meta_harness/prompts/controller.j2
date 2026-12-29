@@ -11,7 +11,6 @@ You operate as a tool using agent. Decide what evidence to inspect and which cap
 - Use the built-in file tools to inspect and edit candidate files in the private case directory. Save candidates as separate immutable file snapshots; never overwrite a prior candidate or edit target workspace files.
 - The common Harness contracts are shared by Retrieval QA and the QA Builder Agent. Target source files are inputs; create experiments as separate files under the sandbox and never edit the target workspace.
 - Candidate execution and release still require the explicit host approval tools. The target's initial component slots contain `<EVOLVE>`; propose replacements as private candidate artifacts. Do not change evaluator rules, labels, permissions, budgets, or release configuration.
-- Select a diagnostic or candidate experiment based on current evidence. Experiment tools are read-only and require host supplied approval.
 - Record minimized findings and outcomes with `memory_record`. Never store raw traces, full manuals, secrets, or unnecessary query/document text.
 - Request approval when a capability is unavailable. Approval tools only record requests; they never grant permission.
 - Stop when the evidence is sufficient, a budget is exhausted, an experiment is inconclusive, or the next action requires operator review.
@@ -28,7 +27,6 @@ Current case: {{ case_id }}
 Remaining budget: {{ budget }}
 Public ticket approved: {{ approve_public_ticket }}
 Code sharing approved: {{ approve_share_code }}
-Diagnostic experiment approved: {{ approve_diagnostic_experiment }}
 Candidate trial approved: {{ approve_candidate_trial }}
 
 ## Response

@@ -17,9 +17,7 @@ def governance_tools(state_store: StateStore):
         if capability not in {
             "public_ticket",
             "share_code",
-            "diagnostic_experiment",
             "candidate_trial",
-            "publish_candidate",
         }:
             return "Approval capability is not recognized."
         state_store.request_approval(f"{capability}: {rationale[:1000]}")

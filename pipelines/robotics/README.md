@@ -16,7 +16,6 @@ pipelines/robotics/
   curation/      Curator-based cleaning, deduplication and chunking
   storage/       S3/PostgreSQL sync, inventory audits and local cleanup
   retrieval/     Read-only retrieval evaluation and index audits
-  evolution/     Compatibility entry points for src/robotics_meta_harness/meta_harness/
 
 src/robotics_meta_harness/
   meta_harness/  NAT Controller, specialist agents, runtime and memory
@@ -39,7 +38,7 @@ implements chunking. The document workflow itself does not write to S3 or Postgr
 | Curation | Complete, source-matching parts | Curated output for sync; the batch skips documents already curated in PostgreSQL |
 | Storage sync | Local source, parse and curated artifacts | PostgreSQL curated records and S3 objects; separate from retrieval ingestion |
 | Retrieval evaluation | Local retrieval HTTP API or a disposable copy of Chroma | Regression and ANN audit reports; does not write source data or the active index |
-| Meta Harness | One explicitly requested stage per NAT invocation; local observation, approved public research, code-share-gated planning, and read-only diagnostics | Private stage artifacts; no changes to the target. See the [NAT workflow guide](../../docs/source/integration/robotics-meta-research.md). |
+| Meta Harness | Autonomous controller with host-approved tools and private workspace | Private research and candidate artifacts. See the [NAT workflow guide](../../docs/source/integration/robotics-meta-research.md). |
 
 Set `ROBOTICS_DATA_ROOT` to an absolute directory outside the repository to
 keep corpus data separate from source code. The default remains

@@ -5,8 +5,10 @@ import json
 
 import pytest
 
-from robotics_meta_harness.meta_harness.agents.specialists import _save_candidate_snapshot
 from robotics_meta_harness.meta_harness.contracts import CandidatePlan
+from robotics_meta_harness.meta_harness.runtime.candidate_snapshots import (
+    save_candidate_snapshot as _save_candidate_snapshot,
+)
 from robotics_meta_harness.meta_harness.runtime.snapshots import compare_snapshots
 from robotics_meta_harness.meta_harness.runtime.snapshots import list_snapshots
 from robotics_meta_harness.meta_harness.runtime.snapshots import read_snapshot

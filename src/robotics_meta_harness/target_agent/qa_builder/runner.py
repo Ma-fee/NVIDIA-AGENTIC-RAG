@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from robotics_meta_harness.common import decode_json_object
 from robotics_meta_harness.harness.agent_loop import AgentLoop
 from robotics_meta_harness.harness.contracts import DefaultToolResultProcessor
 from robotics_meta_harness.harness.contracts import HarnessComponents
@@ -139,10 +140,7 @@ class QABuilderRunner(AgentLoop):
 
 def parse_samples(content: str) -> list[dict[str, object]]:
     """Decode the model's structured candidate response."""
-    try:
-        payload = json.loads(content)
-    except (TypeError, json.JSONDecodeError):
-        return []
+    payload = decode_json_object(content)
     if not isinstance(payload, dict) or not isinstance(payload.get("samples"), list):
         return []
     return [sample for sample in payload["samples"] if isinstance(sample, dict)]

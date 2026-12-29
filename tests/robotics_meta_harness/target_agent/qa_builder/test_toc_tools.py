@@ -13,6 +13,14 @@ from robotics_meta_harness.harness.contracts import HarnessComponents
 from robotics_meta_harness.target_agent.qa_builder.chunks import ChunkSearchClient
 from robotics_meta_harness.target_agent.qa_builder.runner import QABuilderResultProcessor
 from robotics_meta_harness.target_agent.qa_builder.runner import QABuilderRunner
+from robotics_meta_harness.target_agent.qa_builder.runner import parse_samples
+
+
+def test_parse_samples_accepts_fenced_json_without_weakening_evidence_checks():
+    payload = {"samples": [{"question": "q", "answer": "a", "evidence_chunk_ids": ["chunk1"]}]}
+    assert parse_samples("```json\n" + json.dumps(payload) + "\n```") == payload["samples"]
+    processor = QABuilderResultProcessor()
+    assert processor.parse_answer(json.dumps(payload), {"observed_chunks": {}}) == {"samples": []}
 
 
 @pytest.mark.asyncio

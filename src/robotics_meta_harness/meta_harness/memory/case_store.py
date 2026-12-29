@@ -19,7 +19,6 @@ from ..contracts import CandidatePlan
 from ..contracts import CandidateTrialReport
 from ..contracts import DiagnosticReport
 from ..contracts import EvolutionState
-from ..contracts import ExperimentReport
 from ..contracts import FailureEvidence
 from ..contracts import MetaDecision
 from ..contracts import PromotionDecision
@@ -94,31 +93,22 @@ class StateStore:
             elif event.event_type == "candidate_recorded":
                 state.artifacts["candidate"] = event.artifact_id
             elif event.event_type == "experiment_recorded":
-                if payload.get("surface") == "retrieval-qa":
-                    report = CandidateTrialReport.model_validate(payload)
-                    state.last_experiment_outcome = report.outcome
-                    state.remaining_budget = Budget(
-                        model_calls=max(
-                            0,
-                            state.remaining_budget.model_calls
-                            - report.baseline_model_calls
-                            - report.candidate_model_calls,
-                        ),
-                        web_calls=state.remaining_budget.web_calls,
-                        retrieval_calls=max(
-                            0,
-                            state.remaining_budget.retrieval_calls
-                            - report.baseline_tool_calls
-                            - report.candidate_tool_calls,
-                        ),
-                        target_code_changes=state.remaining_budget.target_code_changes,
-                    )
-                else:
-                    report = ExperimentReport.model_validate(payload)
-                    state.last_experiment_outcome = report.outcome
-                    state.remaining_budget = state.remaining_budget.model_copy(
-                        update={"retrieval_calls": max(0, state.remaining_budget.retrieval_calls - len(report.results))}
-                    )
+                report = CandidateTrialReport.model_validate(payload)
+                state.last_experiment_outcome = report.outcome
+                state.remaining_budget = Budget(
+                    model_calls=max(
+                        0,
+                        state.remaining_budget.model_calls - report.baseline_model_calls - report.candidate_model_calls,
+                    ),
+                    web_calls=state.remaining_budget.web_calls,
+                    retrieval_calls=max(
+                        0,
+                        state.remaining_budget.retrieval_calls
+                        - report.baseline_tool_calls
+                        - report.candidate_tool_calls,
+                    ),
+                    target_code_changes=state.remaining_budget.target_code_changes,
+                )
                 state.artifacts["experiment"] = event.artifact_id
             elif event.event_type == "promotion_recorded":
                 decision = PromotionDecision.model_validate(payload)
@@ -229,17 +219,12 @@ class StateStore:
             candidate,
         )
 
-    def record_experiment(
-        self, report: ExperimentReport | CandidateTrialReport, artifact_id: str = "experiment_report"
-    ) -> str:
-        summary = (
-            report.interpretation if isinstance(report, ExperimentReport) else f"Candidate trial: {report.outcome}."
-        )
+    def record_experiment(self, report: CandidateTrialReport, artifact_id: str = "experiment_report") -> str:
         return self.append(
             "experiment_recorded",
             type(report).__name__,
             artifact_id,
-            summary,
+            f"Candidate trial: {report.outcome}.",
             report.model_dump(mode="json"),
         )
 

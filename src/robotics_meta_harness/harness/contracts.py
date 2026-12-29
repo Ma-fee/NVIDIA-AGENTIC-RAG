@@ -10,7 +10,6 @@ behavior to one concrete implementation.
 
 from __future__ import annotations
 
-import time
 from collections.abc import Awaitable
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -83,12 +82,6 @@ class OrchestrationHook(Protocol):
     async def after_tool(self, name: str, output: str | None, error_type: str | None) -> None: ...
 
 
-class SubagentRouter(Protocol):
-    """Optional delegation or handoff boundary for a future LangGraph topology."""
-
-    async def handoff(self, task: str, context: dict[str, Any]) -> dict[str, Any]: ...
-
-
 class StopCondition(Protocol):
     """Decide whether a run should terminate before another model turn."""
 
@@ -123,12 +116,6 @@ class Observer(Protocol):
     """Receive sanitized lifecycle events for tracing and metrics."""
 
     def emit(self, event: str, attributes: dict[str, Any]) -> None: ...
-
-
-class CandidateEvaluator(Protocol):
-    """Evaluate a run or compare a candidate against reviewed criteria."""
-
-    def evaluate(self, result: dict[str, Any], reference_ids: set[str]) -> dict[str, Any]: ...
 
 
 @dataclass
@@ -286,18 +273,6 @@ class DefaultFeedbackValidator:
 
 
 @dataclass(frozen=True)
-class DefaultCandidateEvaluator:
-    """Expose the current reviewed-reference proxy metric behind an evaluator interface."""
-
-    def evaluate(self, result: dict[str, Any], reference_ids: set[str]) -> dict[str, Any]:
-        cited = set(result.get("citations", []))
-        return {
-            "answered_with_reviewed_reference": result.get("status") == "answered" and bool(cited & reference_ids),
-            "proxy_metric": True,
-        }
-
-
-@dataclass(frozen=True)
 class PromptContext:
     """Static prompt plus an optional request-specific context builder."""
 
@@ -334,9 +309,7 @@ class HarnessComponents:
     validator: FeedbackValidator
     approval_policy: ApprovalPolicy
     observer: Observer
-    evaluator: CandidateEvaluator
     stop_condition: StopCondition = field(default_factory=BoundedStopCondition)
-    subagent_router: SubagentRouter | None = None
     hooks: tuple[OrchestrationHook, ...] = ()
     middleware: tuple[Any, ...] = ()
     tool_result_processor: ToolResultProcessor = field(default_factory=DefaultToolResultProcessor)
@@ -355,7 +328,6 @@ class HarnessComponents:
             validator=DefaultFeedbackValidator(),
             approval_policy=BasicApprovalPolicy(frozenset(indexed)),
             observer=NullObserver(),
-            evaluator=DefaultCandidateEvaluator(),
             hooks=(NoopOrchestrationHook(),),
         )
 
@@ -367,13 +339,3 @@ async def run_hooks(hooks: tuple[OrchestrationHook, ...], method: str, *args: An
         value = callback(*args)
         if isinstance(value, Awaitable):
             await value
-
-
-@dataclass
-class TimedObserver:
-    """Small local observer that can be adapted to Relay or metrics backends."""
-
-    callback: Callable[[str, dict[str, Any]], None]
-
-    def emit(self, event: str, attributes: dict[str, Any]) -> None:
-        self.callback(event, {**attributes, "observed_at": time.monotonic()})
