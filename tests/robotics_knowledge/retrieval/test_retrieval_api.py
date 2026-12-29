@@ -283,6 +283,32 @@ def test_index_identity_and_scoped_search_contract(setup):
         }
 
 
+def test_retrieval_service_shutdown_closes_owned_resources():
+    import asyncio
+
+    class Resource:
+        def __init__(self):
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    from robotics_knowledge.application.retrieval.service import RetrievalOptions
+    from robotics_knowledge.application.retrieval.service import RetrievalService
+
+    resources = [Resource() for _ in range(3)]
+    service = RetrievalService(
+        options=RetrievalOptions(model=MODEL, workers=1, queue_size=1, embedding_configured=False),
+        catalog=resources[0],
+        objects=Resource(),
+        embedder=Resource(),
+        index=resources[1],
+        vectors=resources[2],
+    )
+    asyncio.run(service.shutdown())
+    assert all(resource.closed for resource in (*resources, service.objects, service.embedder))
+
+
 def test_missing_key_and_api_errors_do_not_leak(setup, monkeypatch):
     doc_id, catalog, objects = setup
     monkeypatch.setenv("SILICONFLOW_API_KEY", "")

@@ -98,6 +98,9 @@ temp/
 external/
 
 # ---- Evaluation outputs ----
+artifacts_out_meta/
+*.sqlite3
+*.sqlite3-*
 frontends/benchmarks/*/results/
 frontends/benchmarks/*/aggregated_results_*/
 frontends/benchmarks/*/analysis/

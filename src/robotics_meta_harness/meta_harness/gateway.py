@@ -102,7 +102,10 @@ class Gateway:
                     gateway.record("violations", "gateway.rejected")
                     self.error_reply(403, "gateway_request_rejected")
                     return
-                headers = {**selected_headers(self.headers, REQUEST_HEADERS), **headers}
+                headers = {
+                    key.lower(): value
+                    for key, value in {**selected_headers(self.headers, REQUEST_HEADERS), **headers}.items()
+                }
                 is_model = resource is not None
                 if is_model:
                     with gateway.lock:

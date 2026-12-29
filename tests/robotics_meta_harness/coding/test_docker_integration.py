@@ -3,6 +3,7 @@
 
 """Opt-in real Docker + persistent sandbox-service integration. Requires daemon access."""
 
+import asyncio
 import io
 import shlex
 import shutil
@@ -10,6 +11,7 @@ import subprocess
 import tarfile
 import tempfile
 import threading
+import uuid
 from pathlib import Path
 
 import pytest
@@ -24,15 +26,15 @@ from robotics_meta_harness.sandbox_service.server import create_server
 from .test_boundaries import archive
 
 
-@pytest.mark.integration
-def test_real_docker_service_reuses_containers_and_isolates_reset_state(tmp_path):
+@pytest.fixture
+def docker_worker_image():
     docker = shutil.which("docker")
     if docker is None:
         pytest.skip("Docker CLI is unavailable")
     probe = subprocess.run([docker, "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
     if probe.returncode:
         pytest.skip("Docker daemon is not accessible from this process; real container isolation not validated")
-    image = "robotics-sandbox-test:local"
+    image = f"robotics-sandbox-test:{uuid.uuid4().hex}"
     build = subprocess.run(
         [docker, "build", "--target", "worker", "--file", "deploy/sandbox/Dockerfile", "-t", image, "."],
         capture_output=True,
@@ -40,8 +42,18 @@ def test_real_docker_service_reuses_containers_and_isolates_reset_state(tmp_path
         check=False,
     )
     if build.returncode:
-        pytest.skip("minimal sandbox test image could not be built in this environment")
+        pytest.fail("minimal sandbox test image could not be built; check Docker build configuration")
+    try:
+        yield docker, image
+    finally:
+        subprocess.run(
+            [docker, "image", "rm", image], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False
+        )
 
+
+@pytest.mark.integration
+def test_real_docker_service_reuses_containers_and_isolates_reset_state(tmp_path, docker_worker_image):
+    docker, image = docker_worker_image
     with tempfile_directory() as root:
         pool = WorkerPool(PoolConfig(root=str(root), image=image))
         server = create_server(pool)
@@ -66,11 +78,15 @@ def test_real_docker_service_reuses_containers_and_isolates_reset_state(tmp_path
                     "for p in pathlib.Path('/proc').glob('[0-9]*'))"
                 )
                 script = (
-                    "import os,pathlib; "
-                    "pathlib.Path('candidate.txt').write_text('retained'); "
-                    "try: open('/data/lease.json').read(); raise AssertionError('read lease')\n"
-                    "except PermissionError: pass\n"
-                    "assert not os.path.exists('/run/docker.sock'); "
+                    "import os,pathlib\n"
+                    "pathlib.Path('candidate.txt').write_text('retained')\n"
+                    "try:\n"
+                    "    open('/data/lease.json').read()\n"
+                    "except PermissionError:\n"
+                    "    pass\n"
+                    "else:\n"
+                    "    raise AssertionError('read lease')\n"
+                    "assert not os.path.exists('/run/docker.sock')\n"
                     "print(os.geteuid(), os.environ.get('OPENAI_API_KEY'))"
                 )
                 assert coding.execute("python -c " + shlex.quote(script)).exit_code == 0
@@ -92,8 +108,36 @@ def test_real_docker_service_reuses_containers_and_isolates_reset_state(tmp_path
                 assert resumed.execute("cat candidate.txt").output.strip() == "retained"
                 assert resumed.execute("python -c " + shlex.quote(process_check)).exit_code == 0
                 with tarfile.open(fileobj=io.BytesIO(resumed.snapshot())) as frozen:
-                    assert "candidate.txt" in frozen.getnames()
+                    assert any(name.rstrip("/").removeprefix("./") == "candidate.txt" for name in frozen.getnames())
                     assert not any(".git" in Path(name).parts for name in frozen.getnames())
+
+                async def cancel_running_command():
+                    code = "from pathlib import Path; import time; Path('cancel-started').touch(); time.sleep(60)"
+                    command = "python -c " + shlex.quote(code) + " cancel-probe"
+                    task = asyncio.create_task(resumed.aexecute(command, timeout=90))
+                    container = next(slot["container"] for slot in pool.state["workers"] if slot["id"] == worker_id)
+                    try:
+                        for _ in range(200):
+                            probe = await asyncio.to_thread(
+                                subprocess.run,
+                                [docker, "exec", container, "test", "-f", "/workspace/repo/cancel-started"],
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                                check=False,
+                            )
+                            if probe.returncode == 0:
+                                break
+                            await asyncio.sleep(0.1)
+                        else:
+                            pytest.fail("candidate command did not start")
+                    finally:
+                        task.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await asyncio.wait_for(task, timeout=15)
+
+                asyncio.run(cancel_running_command())
+                assert resumed.execute("test -f cancel-started").exit_code == 0
+                assert resumed.execute("echo command-after-cancel").exit_code == 0
             finally:
                 resumed.close()
 

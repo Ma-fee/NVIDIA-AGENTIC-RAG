@@ -36,6 +36,7 @@ def test_sse_streams_through_both_hops_before_upstream_finishes(tmp_path, monkey
         observed.append(json.loads(request.content))
         assert request.headers["authorization"] == f"Bearer {credential}"
         assert request.headers["accept"] == "text/event-stream"
+        assert request.headers.get_list("content-type") == ["application/json"]
         assert "cookie" not in request.headers and "x-private" not in request.headers
         return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=DelayedSSE())
 

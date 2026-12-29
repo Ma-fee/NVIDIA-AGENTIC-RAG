@@ -338,6 +338,25 @@ def test_candidate_workspace_packages_resolve_to_candidate_sources(tmp_path):
     assert "candidate" in (tmp_path / "imports/example_package/__init__.py").read_text()
 
 
+def test_candidate_workspace_packages_resolve_with_symlinked_root_and_reject_escape(tmp_path):
+    repository = tmp_path / "data/repo"
+    project = repository / "sources/example"
+    (project / "src").mkdir(parents=True)
+    (project / "pyproject.toml").write_text('[tool.setuptools.package-dir]\nexample_package = "src"\n')
+    external = tmp_path / "outside"
+    external.mkdir()
+    (project / "external").symlink_to(external, target_is_directory=True)
+    (project / "pyproject.toml").write_text(
+        '[tool.setuptools.package-dir]\nexample_package = "src"\nexternal_package = "external"\n'
+    )
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "repo").symlink_to(repository, target_is_directory=True)
+    prepare_imports(workspace / "repo", tmp_path / "imports")
+    assert (tmp_path / "imports/example_package").resolve() == project / "src"
+    assert not (tmp_path / "imports/external_package").exists()
+
+
 def test_acceptance_uses_host_configured_objective_and_non_regression():
     from robotics_meta_harness.meta_harness.config import EvaluationConfig
 

@@ -443,3 +443,15 @@ class RetrievalService:
 
     async def shutdown(self) -> None:
         await self._ingestion.shutdown()
+        # Close every owned resource that advertises a lifecycle method. This
+        # keeps the application usable with both local and production adapters.
+        seen: set[int] = set()
+        for resource in (self.vectors, self.index, self.catalog, self.objects, self.embedder):
+            if id(resource) in seen:
+                continue
+            seen.add(id(resource))
+            close = getattr(resource, "close", None)
+            if close is not None:
+                result = close()
+                if hasattr(result, "__await__"):
+                    await result

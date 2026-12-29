@@ -245,7 +245,10 @@ uv run --no-sync python -m robotics_meta_harness.sandbox_service release \
 Only committed files are exported; uncommitted user changes and ignored credentials are never copied.
 Choose a reviewed baseline revision. The host worktree is not modified by the Meta Agent.
 Resume with the same session ID: omit `--task` to resume pending LangGraph work, or supply a new
-`--task` after a completed turn. Configuration, frozen baseline, corpus and datasets must match. External SIGINT/SIGTERM is the cancellation mechanism; there is no HTTP-request-derived task deadline.
+`--task` after a completed turn. If the graph completed but the final snapshot failed, omitting `--task`
+retries delivery using the completed checkpoint without replaying model calls or tools. A checkpoint
+that already has a delivery manifest cannot be delivered again through this recovery path.
+Configuration, frozen baseline, corpus and datasets must match. External SIGINT/SIGTERM is the cancellation mechanism; there is no HTTP-request-derived task deadline.
 NAT remains an alternative entrypoint:
 
 ```bash
@@ -260,6 +263,28 @@ retrieved content, tool arguments or provider exception text. `/experience/` is 
 Deep Agents filesystem for the optimizer's own notes and skills across sessions, not a trusted record and
 not mounted in Target workers. `read_experiment_history` exposes development metrics and snapshot lineage,
 never holdout results.
+
+Each new development comparison is also stored as an immutable private record under the session's
+`lineage/development/`. The final return value includes `delivery` and `delivery_manifest`, pointing to
+`lineage/deliveries/<run_id>.json`. This separates the final snapshot from the exact snapshots measured
+in development and from the best candidate eligible for host review in this session. The best-candidate
+record states its metric, experiment and selection scope; it is not a holdout result or a release approval.
+A final snapshot modified after evaluation is explicitly `not_evaluated`, even if an earlier snapshot
+scored well. Comparisons with changed baseline, dataset, corpus or evaluator environment cannot be mixed
+into this lineage. Existing historical sessions without these records are not retroactively certified.
+An observation-copy failure no longer discards trusted results or counts as a safety violation: results
+remain durable on the host, and feedback reports `observation_export_status: failed` with no exported path.
+
+### OpenAI-compatible relay APIs
+
+Direct official-provider endpoints are not required. Set `META_BASE_URL`, `TARGET_BASE_URL` and
+`JUDGE_BASE_URL` to the authorized relay's API prefix (usually ending in `/v1`), and use its advertised
+model aliases and credentials in the corresponding role variables. A common relay may serve all three
+roles, but the host still configures each role explicitly; an unrelated existing key is never selected
+automatically. Function calling, streaming, reasoning parameters and reported usage depend on what that
+relay actually supports and must be validated against it. Provider-reported model identity and costs are
+not independent attestations of the relay's underlying model. Keep the Target upstream key in the host
+Gateway; the candidate receives only a local gateway placeholder.
 
 ### Standalone Target
 

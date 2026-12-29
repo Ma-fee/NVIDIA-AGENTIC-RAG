@@ -9,6 +9,8 @@ import sqlite3
 import threading
 import time
 from collections import Counter
+from contextlib import closing
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -87,14 +89,18 @@ class SqliteIndexCatalog:
             db.commit()
         self._backfill_lexical()
 
+    @contextmanager
     def connect(self):
-        db = sqlite3.connect(
-            f"{self.path.resolve().as_uri()}?immutable=1" if self.read_only else str(self.path),
-            uri=self.read_only,
-            timeout=30,
-        )
-        db.row_factory = sqlite3.Row
-        return db
+        with closing(
+            sqlite3.connect(
+                f"{self.path.resolve().as_uri()}?immutable=1" if self.read_only else str(self.path),
+                uri=self.read_only,
+                timeout=30,
+            )
+        ) as db:
+            db.row_factory = sqlite3.Row
+            with db:
+                yield db
 
     def execute(self, sql: str, args: tuple = ()) -> int:
         with self.connect() as db:

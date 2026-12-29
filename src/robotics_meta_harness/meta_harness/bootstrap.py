@@ -14,6 +14,9 @@ from pathlib import Path
 
 
 def prepare_imports(repository: Path, destination: Path) -> None:
+    # The worker exposes /workspace/repo as a symlink to /data/repo.
+    # Resolve both the root and targets before enforcing containment.
+    repository = repository.resolve()
     destination.mkdir(parents=True, exist_ok=True)
     for group in ("sources", "frontends"):
         for project in (repository / group).glob("*/pyproject.toml"):

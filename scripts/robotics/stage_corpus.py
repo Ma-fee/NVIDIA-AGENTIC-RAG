@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 from robotics_meta_harness.sandbox_service.resources import corpus_identity
@@ -36,10 +37,10 @@ def stage(
         raise ValueError("source and destination must not overlap")
     # Exclusive creation: failed stages remain available for operator inspection, never overwritten.
     destination.mkdir(mode=0o700, parents=False, exist_ok=False)
-    with sqlite3.connect(catalog.as_uri() + "?mode=ro", uri=True) as origin:
-        with sqlite3.connect(destination / "catalog.sqlite3") as copy:
+    with closing(sqlite3.connect(catalog.as_uri() + "?mode=ro", uri=True)) as origin:
+        with closing(sqlite3.connect(destination / "catalog.sqlite3")) as copy, copy:
             origin.backup(copy)
-    with sqlite3.connect(destination / "catalog.sqlite3") as copy:
+    with closing(sqlite3.connect(destination / "catalog.sqlite3")) as copy, copy:
         copy.execute("PRAGMA journal_mode=DELETE")
     if documents is not None:
         metadata_path = documents.expanduser().absolute()
@@ -50,7 +51,7 @@ def stage(
         metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
         if not isinstance(metadata, dict):
             raise ValueError("document metadata must map document IDs to metadata objects")
-        with sqlite3.connect((destination / "catalog.sqlite3").as_uri() + "?mode=ro", uri=True) as db:
+        with closing(sqlite3.connect((destination / "catalog.sqlite3").as_uri() + "?mode=ro", uri=True)) as db:
             ready = {row[0] for row in db.execute("SELECT document_id FROM index_status WHERE status='ready'")}
         fields = {"title", "category", "language", "pages", "source_filename"}
         for document_id, values in metadata.items():

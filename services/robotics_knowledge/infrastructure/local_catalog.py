@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
+from contextlib import contextmanager
 from pathlib import Path
 
 from robotics_knowledge.domain.models import Block
@@ -26,10 +28,12 @@ class LocalCatalog:
         metadata = path.parent / "documents.json"
         self.metadata = json.loads(metadata.read_text()) if metadata.is_file() else {}
 
+    @contextmanager
     def connect(self):
-        db = sqlite3.connect(f"{self.path.resolve().as_uri()}?immutable=1", uri=True, timeout=30)
-        db.row_factory = sqlite3.Row
-        return db
+        with closing(sqlite3.connect(f"{self.path.resolve().as_uri()}?immutable=1", uri=True, timeout=30)) as db:
+            db.row_factory = sqlite3.Row
+            with db:
+                yield db
 
     def ready_document_ids(self) -> list[str]:
         with self.connect() as db:

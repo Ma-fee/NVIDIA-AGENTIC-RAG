@@ -46,7 +46,7 @@ class LoopState(TypedDict):
 
 
 class LangGraphRuntime:
-    """Compile the generic AgentLoop state graph with LangGraph."""
+    """Compile the target-owned state graph with LangGraph."""
 
     def compile_graph(self, graph: Any, *, name: str, checkpointer: BaseCheckpointSaver | None = None) -> Any:
         return graph.compile(name=name, checkpointer=checkpointer)

@@ -6,6 +6,7 @@
 import asyncio
 import json
 import sys
+from pathlib import Path
 
 import pytest
 from deepagents.backends import FilesystemBackend
@@ -40,7 +41,10 @@ def call(name, **args):
     return AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": f"call-{name}"}])
 
 
-async def test_stock_graph_recovers_errors_edits_and_evaluates_same_tree_then_resumes(tmp_path, monkeypatch):
+@pytest.mark.parametrize("export_failure", [False, True])
+async def test_stock_graph_recovers_errors_edits_and_evaluates_same_tree_then_resumes(
+    tmp_path, monkeypatch, export_failure
+):
     config = settings(tmp_path)
     evaluated = []
     repositories = []
@@ -90,7 +94,7 @@ async def test_stock_graph_recovers_errors_edits_and_evaluates_same_tree_then_re
         def upload_files(self, files):
             from deepagents.backends.protocol import FileUploadResponse
 
-            return [FileUploadResponse(path=p) for p, _ in files]
+            return [FileUploadResponse(path=p, error="permission_denied" if export_failure else None) for p, _ in files]
 
         def close(self):
             pass
@@ -98,11 +102,18 @@ async def test_stock_graph_recovers_errors_edits_and_evaluates_same_tree_then_re
     class TestEvaluator:
         def __init__(self, *args):
             self.development = []
+            self.environment = {"fixture": True}
 
         async def development_evaluation(self, data):
             evaluated.append(data)
-            path = private_directory(tmp_path / "dev-result")
-            return {"snapshot_digest": digest(data), "verdict": "no_improvement"}, path
+            path = private_directory(tmp_path / ("development-" + "a" * 32))
+            comparison = {
+                "snapshot_digest": digest(data),
+                "verdict": "eligible_for_host_review",
+                "candidate": {config.evaluation.primary_metric: 1.0},
+            }
+            (path / "comparison.json").write_text(json.dumps(comparison))
+            return comparison, path
 
     model = ScriptedModel(
         responses=[
@@ -122,6 +133,8 @@ async def test_stock_graph_recovers_errors_edits_and_evaluates_same_tree_then_re
             AIMessage(content="Follow-up task received."),
             call("execute", command="long test"),
             AIMessage(content="Recovered the pending command."),
+            call("edit_file", file_path="/hello.py", old_string="candidate", new_string="unmeasured"),
+            AIMessage(content="Kept a subsequent change without evaluation."),
         ]
     )
     monkeypatch.setattr("robotics_meta_harness.meta_harness.runtime.CandidateSandbox", FileTestSandbox)
@@ -142,6 +155,10 @@ async def test_stock_graph_recovers_errors_edits_and_evaluates_same_tree_then_re
     assert "Improve the target project" not in journal
     history = json.loads(session.history.path.read_text())
     assert history["snapshot_digest"] == outcome["snapshot_id"]
+    assert outcome["delivery"]["evaluation_status"] == "evaluated"
+    assert outcome["delivery"]["historical_best_candidate"]["snapshot_digest"] == outcome["snapshot_id"]
+    assert json.loads(Path(outcome["delivery_manifest"]).read_text()) == outcome["delivery"]
+    assert any("observation_export_status" in str(content) for content in model.observed)
     assert (session.root / "snapshots" / f"{outcome['snapshot_id']}.tar").read_bytes() == evaluated[0]
     followup = await session.run(
         SessionRequest(session_id="coding-test", task="Do not repeat edits. Summarize current state.")
@@ -160,6 +177,11 @@ async def test_stock_graph_recovers_errors_edits_and_evaluates_same_tree_then_re
     assert resumed["answer"] == "Recovered the pending command."
     assert any("pending command resumed" in str(content) for content in model.observed)
     assert resumed["snapshot_id"] == outcome["snapshot_id"]
+    unmeasured = await session.run(SessionRequest(session_id=session.session_id, task="Try a subsequent change."))
+    assert unmeasured["snapshot_id"] != outcome["snapshot_id"]
+    assert unmeasured["delivery"]["evaluation_status"] == "not_evaluated"
+    assert unmeasured["delivery"]["development_evaluations"] == []
+    assert unmeasured["delivery"]["historical_best_candidate"]["snapshot_digest"] == outcome["snapshot_id"]
 
     next_model = ScriptedModel(
         responses=[
@@ -172,6 +194,43 @@ async def test_stock_graph_recovers_errors_edits_and_evaluates_same_tree_then_re
     await another.run(SessionRequest(session_id=another.session_id, task="Reuse prior work."))
     assert any("Cross-session note sentinel" in str(content) for content in next_model.observed)
     assert any(outcome["snapshot_id"] in str(content) for content in next_model.observed)
+
+
+async def test_completed_graph_retries_failed_snapshot_without_replaying_model(tmp_path, monkeypatch):
+    config = settings(tmp_path)
+    attempts = []
+
+    class FinalizingSandbox(CandidateSandbox):
+        def __init__(self, root, *_args, **_kwargs):
+            self.root = private_directory(root)
+            (self.root / "service-lease.json").touch()
+
+        def snapshot(self):
+            attempts.append(True)
+            if len(attempts) == 1:
+                raise RuntimeError("snapshot resource unavailable")
+            return archive(content=b"completed candidate")
+
+        def close(self):
+            pass
+
+    model = ScriptedModel(responses=[AIMessage(content="Finished autonomous work.")])
+    monkeypatch.setattr("robotics_meta_harness.meta_harness.runtime.CandidateSandbox", FinalizingSandbox)
+    monkeypatch.setattr(CodingSession, "baseline", lambda self: archive())
+    session = CodingSession(config, "snapshot-retry", model, None)
+    with pytest.raises(RuntimeError, match="snapshot resource"):
+        await session.run(SessionRequest(session_id=session.session_id, task="Work on the candidate."))
+    observed_before = list(model.observed)
+    assert observed_before
+    # A new host object loads the completed LangGraph state and retries only finalization.
+    session = CodingSession(config, "snapshot-retry", model, None)
+    result = await session.run(SessionRequest(session_id=session.session_id))
+    assert result["status"] == "completed" and result["snapshot_id"] == digest(archive(content=b"completed candidate"))
+    assert result["delivery"]["checkpoint_id"]
+    assert model.observed == observed_before and len(attempts) == 2
+    with pytest.raises(BoundaryError, match="unfinished delivery"):
+        await session.run(SessionRequest(session_id=session.session_id))
+    assert len(attempts) == 2
 
 
 async def test_holdout_opening_permanently_blocks_further_optimization(tmp_path):

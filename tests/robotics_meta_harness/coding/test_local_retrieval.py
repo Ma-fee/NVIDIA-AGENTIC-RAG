@@ -75,6 +75,66 @@ def corpus(tmp_path, monkeypatch):
     return destination
 
 
+def test_catalog_connections_close_and_transactions_commit_or_roll_back(tmp_path, corpus, monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO / "services"))
+    from robotics_knowledge.infrastructure.local_catalog import LocalCatalog
+    from robotics_knowledge.infrastructure.local_index import SqliteIndexCatalog
+
+    opened = []
+    original = sqlite3.connect
+
+    def tracked(*args, **kwargs):
+        connection = original(*args, **kwargs)
+        opened.append(connection)
+        return connection
+
+    monkeypatch.setattr(sqlite3, "connect", tracked)
+    readonly = SqliteIndexCatalog(corpus / "catalog.sqlite3", read_only=True)
+    assert readonly.one("SELECT status FROM index_status WHERE document_id=?", ("d" * 64,))["status"] == "ready"
+    assert LocalCatalog(corpus / "catalog.sqlite3").ready_document_ids() == ["d" * 64]
+    writable = SqliteIndexCatalog(tmp_path / "transactions.sqlite3")
+    writable.execute("INSERT INTO index_status VALUES (?,?,?,?)", ("committed", "ready", None, 1))
+    with pytest.raises(RuntimeError, match="rollback"):
+        with writable.connect() as connection:
+            connection.execute("INSERT INTO index_status VALUES (?,?,?,?)", ("rolled-back", "ready", None, 1))
+            raise RuntimeError("rollback")
+    assert writable.one("SELECT status FROM index_status WHERE document_id=?", ("committed",)) is not None
+    assert writable.one("SELECT status FROM index_status WHERE document_id=?", ("rolled-back",)) is None
+    assert opened
+    for connection in opened:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            connection.execute("SELECT 1")
+
+
+def test_staging_and_evidence_close_sqlite_connections(tmp_path, corpus, monkeypatch):
+    import importlib.util
+
+    from robotics_meta_harness.meta_harness.evaluation import RetrievalQATask
+
+    spec = importlib.util.spec_from_file_location("stage_corpus", REPO / "scripts/robotics/stage_corpus.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    opened = []
+    original = sqlite3.connect
+
+    def tracked(*args, **kwargs):
+        connection = original(*args, **kwargs)
+        opened.append(connection)
+        return connection
+
+    monkeypatch.setattr(sqlite3, "connect", tracked)
+    metadata = tmp_path / "metadata.json"
+    metadata.write_text(json.dumps({"d" * 64: {"title": "Reviewed"}}))
+    destination = tmp_path / "staged"
+    module.stage(corpus, destination, documents=metadata)
+    evidence = RetrievalQATask(destination, judge=None).resolve_evidence({"citations": ["ref-1"]})
+    assert evidence["ref-1"]
+    assert opened
+    for connection in opened:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            connection.execute("SELECT 1")
+
+
 def test_host_stage_is_exclusive_and_independent(tmp_path, corpus):
     import importlib.util
 

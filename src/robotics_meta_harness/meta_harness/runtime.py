@@ -31,6 +31,7 @@ from .artifacts import write_new
 from .config import MetaHarnessConfig
 from .config import SessionRequest
 from .evaluation import Evaluator
+from .lineage import CandidateLineage
 from .sandbox import CandidateSandbox
 from .sandbox import acquire_sandbox
 
@@ -113,6 +114,9 @@ class CodingSession:
                 self.secrets.append(resource.api_key.get_secret_value())
         self.journal = Journal(self.root / "observations.jsonl", self.secrets)
         self.history = Journal(self.sessions / "experiments.jsonl", self.secrets)
+        self.lineage = CandidateLineage(
+            self.root, primary_metric=config.evaluation.primary_metric, direction=config.evaluation.direction
+        )
 
     def save_snapshot(self, snapshot: bytes) -> str:
         identity = digest(snapshot)
@@ -227,14 +231,29 @@ class CodingSession:
                         files.append(
                             (f"/scratch/evaluations/{directory.name}/{path.relative_to(directory)}", path.read_bytes())
                         )
-                transfers = await asyncio.to_thread(sandbox.upload_files, files)
-                if any(result.error for result in transfers):
-                    raise BoundaryError("development observation export failed")
-                self.journal.append("development.evaluated")
-                self.history.append(
-                    "development.evaluated", session_id=self.session_id, baseline_digest=digest(baseline), **comparison
+                self.lineage.record(
+                    directory.name,
+                    {"baseline_digest": digest(baseline), "evaluation_context": evaluator.environment, **comparison},
                 )
-                return json.dumps({**comparison, "artifacts": f"/scratch/evaluations/{directory.name}"})
+                self.journal.append("development.evaluated", experiment_id=directory.name, snapshot_digest=snapshot_id)
+                self.history.append(
+                    "development.evaluated",
+                    session_id=self.session_id,
+                    experiment_id=directory.name,
+                    baseline_digest=digest(baseline),
+                    **comparison,
+                )
+                # Observation transfer is not a safety violation; persist results before attempting it.
+                transfers = await asyncio.to_thread(sandbox.upload_files, files)
+                exported = len(transfers) == len(files) and all(not item.error for item in transfers)
+                return json.dumps(
+                    {
+                        **comparison,
+                        "experiment_id": directory.name,
+                        "artifacts": f"/scratch/evaluations/{directory.name}" if exported else None,
+                        "observation_export_status": "complete" if exported else "failed",
+                    }
+                )
 
             @tool
             async def read_experiment_history(offset: int = 0, limit: int = 20) -> str:
@@ -278,18 +297,34 @@ class CodingSession:
                     "recursion_limit": self.config.recursion_limit,
                     "callbacks": [trace],
                 }
-                if request.task is None and not (await agent.aget_state(graph_config)).next:
-                    raise BoundaryError("there is no interrupted graph to resume; supply a task")
-                graph_input = {"messages": [{"role": "user", "content": request.task}]} if request.task else None
-                result = await agent.ainvoke(graph_input, config=graph_config, durability="sync")
+                state = await agent.aget_state(graph_config)
+                checkpoint_id = (state.config or {}).get("configurable", {}).get("checkpoint_id")
+                if request.task is None and not state.next:
+                    if not checkpoint_id or self.lineage.checkpoint_delivered(checkpoint_id):
+                        raise BoundaryError(
+                            "there is no interrupted graph or unfinished delivery to resume; supply a task"
+                        )
+                    # The graph finished, but snapshot/export failed or was cancelled. Reuse the
+                    # framework's durable values without re-running tools or making model calls.
+                    result = state.values
+                else:
+                    graph_input = {"messages": [{"role": "user", "content": request.task}]} if request.task else None
+                    result = await agent.ainvoke(graph_input, config=graph_config, durability="sync")
+                    state = await agent.aget_state(graph_config)
+                    checkpoint_id = (state.config or {}).get("configurable", {}).get("checkpoint_id")
                 snapshot = await asyncio.to_thread(sandbox.snapshot)
                 snapshot_id = await asyncio.to_thread(self.save_snapshot, snapshot)
+                delivery = self.lineage.delivery(
+                    run_id, snapshot_id, baseline_digest=digest(baseline), checkpoint_id=checkpoint_id
+                )
                 # A model summary is a proposal, never an acceptance decision.
                 last = result.get("messages", [])[-1:]
                 answer = last[0].content if last else ""
                 outcome = {
                     "status": "completed",
                     "snapshot_id": snapshot_id,
+                    "delivery": delivery,
+                    "delivery_manifest": str(self.lineage.deliveries / f"{run_id}.json"),
                     "answer": answer,
                     "release_status": "not_released",
                     "sandbox_runtime": getattr(sandbox, "runtime_identity", {}),

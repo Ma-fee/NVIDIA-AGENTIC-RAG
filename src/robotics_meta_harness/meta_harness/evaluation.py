@@ -12,6 +12,7 @@ import sqlite3
 import tarfile
 import time
 import uuid
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -150,7 +151,7 @@ class RetrievalQATask:
             raise CandidateTaskError("invalid citation evidence mapping")
         url = (self.corpus / "catalog.sqlite3").as_uri() + "?immutable=1"
         verified = {}
-        with sqlite3.connect(url, uri=True) as db:
+        with closing(sqlite3.connect(url, uri=True)) as db:
             for citation in answer["citations"]:
                 row = db.execute(
                     "SELECT text FROM items WHERE id=? AND kind IN ('text','table')", (citation,)
