@@ -7,7 +7,6 @@ import asyncio
 import json
 import time
 from hashlib import sha256
-from typing import Literal
 
 from deepagents import create_deep_agent
 from deepagents.backends import StateBackend
@@ -22,32 +21,39 @@ from pydantic import Field
 from pydantic import model_validator
 
 from robotics_meta_harness.common import decode_json_object
+from robotics_meta_harness.common.protocol import MAX_ANSWER_LENGTH
+from robotics_meta_harness.common.protocol import MAX_CITATION_ID_LENGTH
+from robotics_meta_harness.common.protocol import MAX_CITATIONS
+from robotics_meta_harness.common.protocol import MAX_DIAGNOSTIC_EVENTS
+from robotics_meta_harness.common.protocol import TargetStatus
+from robotics_meta_harness.common.protocol import validate_answer_payload
 
 
 class Answer(BaseModel):
     model_config = ConfigDict(extra="ignore", strict=True)
-    status: Literal["answered", "insufficient_evidence"]
-    answer: str = Field(min_length=1, max_length=30000)
-    citations: list[str] = Field(max_length=100)
+    status: TargetStatus
+    answer: str = Field(min_length=1, max_length=MAX_ANSWER_LENGTH)
+    citations: list[str] = Field(max_length=MAX_CITATIONS)
 
     @model_validator(mode="after")
     def validate_citations(self):
         if self.status == "answered" and not self.citations:
             raise ValueError("answered requires at least one citation")
-        if any(not item.strip() for item in self.citations) or len(set(self.citations)) != len(self.citations):
+        if any(
+            not isinstance(item, str) or not item.strip() or len(item) > MAX_CITATION_ID_LENGTH
+            for item in self.citations
+        ):
+            raise ValueError("citations must be bounded nonempty strings")
+        if len(set(self.citations)) != len(self.citations):
             raise ValueError("citations must be nonempty and unique")
         return self
 
 
 def parse_answer(content) -> Answer:
     payload = decode_json_object(content)
-    if not isinstance(payload, dict):
+    if payload is None:
         raise ValueError("expected an answer object")
-    if payload.get("status") not in {"answered", "insufficient_evidence"}:
-        payload["status"] = "answered" if payload.get("citations") else "insufficient_evidence"
-    if isinstance(payload.get("answer"), str):
-        payload["answer"] = payload["answer"].strip()
-    return Answer.model_validate(payload)
+    return Answer.model_validate(validate_answer_payload(payload))
 
 
 class RetrievalEvidence(AgentMiddleware):
@@ -182,7 +188,7 @@ class RetrievalQARunner:
             "answer": answer.answer if answer else "",
             "citations": answer.citations if answer else [],
             "termination_reason": reason,
-            "trace": evidence.attempts,
+            "trace": evidence.attempts[:MAX_DIAGNOSTIC_EVENTS],
             "observed_chunk_ids": sorted(evidence.observed),
             "tool_calls": len(evidence.attempts),
             "retrieval_calls": sum(item["name"] in evidence.allowed - {"load_skill"} for item in evidence.attempts),

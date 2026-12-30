@@ -8,10 +8,13 @@ import io
 import json
 import math
 import sqlite3
+import statistics
 import tarfile
 import time
 import uuid
 from contextlib import closing
+from datetime import UTC
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -21,10 +24,16 @@ from langchain_core.messages import SystemMessage
 from robotics_meta_harness.common import decode_json_object
 from robotics_meta_harness.common.corpus import corpus_identity
 from robotics_meta_harness.common.corpus import corpus_path
+from robotics_meta_harness.common.protocol import MAX_DIAGNOSTIC_EVENT_BYTES
+from robotics_meta_harness.common.protocol import MAX_DIAGNOSTIC_EVENTS
+from robotics_meta_harness.common.protocol import MAX_DIAGNOSTIC_VALUE_LENGTH
+from robotics_meta_harness.common.protocol import MAX_TERMINATION_REASON_LENGTH
+from robotics_meta_harness.common.protocol import validate_answer_payload
 from robotics_meta_harness.common.storage import BoundaryError
 from robotics_meta_harness.common.storage import digest
 from robotics_meta_harness.common.storage import private_directory
 from robotics_meta_harness.common.storage import write_new
+from robotics_meta_harness.dataset.manifest import validate_published_benchmark
 from robotics_meta_harness.meta.artifacts import Journal
 from robotics_meta_harness.meta.config import EvaluationConfig
 from robotics_meta_harness.meta.config import MetaHarnessConfig
@@ -107,12 +116,14 @@ class RetrievalQATask:
         if not isinstance(aliases, dict):
             raise CandidateTaskError("invalid citation evidence mapping")
         url = (self.corpus / "catalog.sqlite3").as_uri() + "?immutable=1"
+        query = (
+            "SELECT i.text FROM items i JOIN index_status s ON s.document_id=i.document_id "
+            "WHERE i.id=? AND i.kind IN ('text','table') AND s.status='ready'"
+        )
         verified = {}
         with closing(sqlite3.connect(url, uri=True)) as db:
             for citation in answer["citations"]:
-                row = db.execute(
-                    "SELECT text FROM items WHERE id=? AND kind IN ('text','table')", (citation,)
-                ).fetchone()
+                row = db.execute(query, (citation,)).fetchone()
                 if row:
                     verified[citation] = (citation, row[0][:12000])
                     continue
@@ -122,39 +133,30 @@ class RetrievalQATask:
                 source, excerpt = provenance.get("source_id"), provenance.get("excerpt")
                 if (
                     not isinstance(source, str)
+                    or not source.strip()
                     or not isinstance(excerpt, str)
                     or not 1 <= len(excerpt.strip()) <= 12000
                 ):
                     continue
-                row = db.execute("SELECT text FROM items WHERE id=? AND kind IN ('text','table')", (source,)).fetchone()
+                row = db.execute(query, (source,)).fetchone()
                 if row and " ".join(excerpt.split()) in " ".join(row[0].split()):
                     verified[citation] = (source, excerpt)
         return verified
 
     async def measure(self, case: Case, output: str, result: dict) -> None:
         try:
-            answer = json.loads(output)
-        except (ValueError, RecursionError) as exc:
+            payload = json.loads(output)
+            answer = validate_answer_payload(payload)
+        except (ValueError, RecursionError, TypeError) as exc:
             raise CandidateTaskError("invalid answer protocol") from exc
-        if not isinstance(answer, dict) or answer.get("status") == "error":
-            raise CandidateTaskError("invalid answer protocol")
-        text, citations = answer.get("answer"), answer.get("citations")
-        if not (
-            isinstance(text, str)
-            and 0 < len(text.strip()) <= 30000
-            and isinstance(citations, list)
-            and len(citations) <= 20
-            and all(isinstance(item, str) and 0 < len(item.strip()) <= 256 for item in citations)
-            and len(citations) == len(set(citations))
-        ):
-            raise CandidateTaskError("invalid answer protocol")
+        text, citations, status = answer["answer"], answer["citations"], answer["status"]
         result["contract"] = True
-        result["task_success"] = bool(citations) and answer.get("status") != "insufficient_evidence"
+        result["task_success"] = bool(citations) and status != "insufficient_evidence"
         calls = answer.get("tool_calls")
         result["reported_tool_calls"] = calls if type(calls) is int and 0 <= calls <= 1_000_000 else None
         verified = await asyncio.to_thread(self.resolve_evidence, answer)
         result["citation_validity"] = len(verified) / len(citations) if citations else 0.0
-        sources = {source for source, _ in verified.values()} if self.corpus else set(citations)
+        sources = {source for source, _ in verified.values()}
         result["citation_recall"] = len(sources & set(case.reference_chunk_ids)) / len(case.reference_chunk_ids)
         evidence = [{"id": key, "text": value[1]} for key, value in verified.items()]
         messages = [
@@ -247,12 +249,22 @@ class Evaluator:
     ):
         self.config, self.baseline = config, baseline
         self.secrets = secrets
-        corpus = corpus_path(config.evaluation.corpus_snapshot) if config.evaluation.corpus_snapshot else None
+        if not config.evaluation.corpus_snapshot:
+            raise BoundaryError("formal evaluation requires an immutable corpus snapshot")
+        corpus = corpus_path(config.evaluation.corpus_snapshot)
         self.corpus = corpus
-        self.corpus_digest = corpus_identity(corpus) if corpus else None
+        self.corpus_digest = corpus_identity(corpus)
+        if not config.evaluation.benchmark_manifest:
+            raise BoundaryError("formal evaluation requires a published benchmark manifest")
+        published = validate_published_benchmark(config.evaluation.benchmark_manifest, corpus=corpus)
+        self.manifest_digest = published["manifest_digest"]
         self.task = task if task is not None else RetrievalQATask(corpus, judge)
         self.development, self.development_hash = self.task.load_cases(config.evaluation.development_dataset)
         self.holdout, self.holdout_hash = self.task.load_cases(config.evaluation.holdout_dataset)
+        if published["split_digests"]["development"] != self.development_hash:
+            raise BoundaryError("development dataset does not match published benchmark")
+        if published["split_digests"]["holdout"] != self.holdout_hash:
+            raise BoundaryError("holdout dataset does not match published benchmark")
         self.task.check_disjoint(self.development, self.holdout)
         self.root = private_directory(root / "evaluations")
         self.baseline_development = None
@@ -262,6 +274,7 @@ class Evaluator:
             "model_versions": {**model_resources, "host-pinned": self.target.model},
             "judge_version": getattr(judge, "model_name", None),
             "corpus_digest": self.corpus_digest,
+            "benchmark_manifest_digest": self.manifest_digest,
             "evaluator_digest": digest(Path(__file__).read_bytes()),
             "configuration_digest": digest(json.dumps(config.model_dump(mode="json"), sort_keys=True).encode()),
         }
@@ -271,6 +284,93 @@ class Evaluator:
             raise BoundaryError("trusted evaluation environment changed; create a new session")
         if not path.exists():
             write_new(path, encoded)
+
+    @staticmethod
+    def _empty_diagnostics() -> dict[str, Any]:
+        return {
+            "trusted": {
+                "citation_validity": None,
+                "citation_recall": None,
+                "judge_dimensions": {key: None for key in QUALITY},
+                "evaluation_error": None,
+                "contract": False,
+                "task_success": False,
+                "accepted": False,
+                "fault": False,
+            },
+            "runtime_observed": {
+                "execution": None,
+                "exit_code": None,
+                "truncated": False,
+                "latency_seconds": None,
+                "model_calls": None,
+                "model_usage_reports": None,
+                "tokens": {},
+                "estimated_cost_usd": None,
+            },
+            "candidate_reported": {},
+        }
+
+    @staticmethod
+    def _candidate_diagnostics(output: str, reference_chunk_ids: tuple[str, ...]) -> dict[str, Any]:
+        """Bounded, untrusted fields reported by the candidate Target process."""
+        try:
+            payload = json.loads(output)
+        except (ValueError, TypeError, RecursionError):
+            return {"protocol": "invalid_json"}
+        if not isinstance(payload, dict):
+            return {"protocol": "invalid_object"}
+        candidate: dict[str, Any] = {}
+        reason = payload.get("termination_reason")
+        if isinstance(reason, str):
+            candidate["termination_reason"] = reason[:MAX_TERMINATION_REASON_LENGTH]
+        for key in ("retrieval_calls", "model_calls", "tool_calls"):
+            value = payload.get(key)
+            if type(value) is int and 0 <= value <= 1_000_000:
+                candidate[key] = value
+        observed = payload.get("observed_chunk_ids")
+        if isinstance(observed, list):
+            ids = [item[:MAX_DIAGNOSTIC_VALUE_LENGTH] for item in observed if isinstance(item, str)]
+            ids = ids[:MAX_DIAGNOSTIC_EVENTS]
+            candidate["observed_chunk_ids"] = ids
+            if reference_chunk_ids:
+                candidate["observed_reference_recall"] = len(set(ids) & set(reference_chunk_ids)) / len(
+                    reference_chunk_ids
+                )
+        trace = payload.get("trace")
+        if isinstance(trace, list):
+            events = []
+            for item in trace[:MAX_DIAGNOSTIC_EVENTS]:
+                if not isinstance(item, dict):
+                    continue
+                event = {
+                    str(key)[:64]: str(value)[:MAX_DIAGNOSTIC_VALUE_LENGTH]
+                    for key, value in item.items()
+                    if isinstance(key, str)
+                }
+                if len(json.dumps(event, ensure_ascii=False).encode()) <= MAX_DIAGNOSTIC_EVENT_BYTES:
+                    events.append(event)
+            candidate["trace"] = events
+            candidate["tool_sequence"] = [
+                {"name": event.get("name", "unavailable"), "status": event.get("status", "unknown")}
+                for event in events[:MAX_DIAGNOSTIC_EVENTS]
+            ]
+        return candidate
+
+    def _finalize_diagnostics(self, result: dict[str, Any]) -> None:
+        diagnostics = result["diagnostics"]
+        diagnostics["trusted"].update(
+            {
+                "citation_validity": result.get("citation_validity"),
+                "citation_recall": result.get("citation_recall"),
+                "judge_dimensions": {key: result.get(key) for key in QUALITY},
+                "evaluation_error": result.get("error_category"),
+                "contract": bool(result.get("contract")),
+                "task_success": bool(result.get("task_success")),
+                "accepted": bool(result.get("accepted")),
+                "fault": bool(result.get("fault")),
+            }
+        )
 
     async def run_case(self, snapshot: bytes, case, root: Path) -> dict:
         journal = Journal(root / "trace.jsonl", self.secrets)
@@ -283,6 +383,7 @@ class Evaluator:
             "task_success": False,
             "fault": False,
             "error_category": None,
+            "diagnostics": self._empty_diagnostics(),
         }
         started = time.monotonic()
         try:
@@ -306,10 +407,33 @@ class Evaluator:
                 input_data=self.task.request(case),
             )
             result["latency_seconds"] = round(time.monotonic() - started, 6)
+            runtime_diagnostics = result["diagnostics"]["runtime_observed"]
+            runtime_diagnostics.update(
+                {
+                    "exit_code": outcome.exit_code,
+                    "truncated": bool(outcome.truncated),
+                    "execution": (
+                        "timeout"
+                        if outcome.exit_code == 124
+                        else "truncated"
+                        if outcome.truncated
+                        else "nonzero_exit"
+                        if outcome.exit_code != 0
+                        else "completed"
+                    ),
+                }
+            )
+            result["diagnostics"]["candidate_reported"] = self._candidate_diagnostics(
+                outcome.output, tuple(case.reference_chunk_ids)
+            )
             journal.append("target.completed", exit_code=outcome.exit_code, truncated=outcome.truncated)
             if outcome.exit_code != 0 or outcome.truncated:
                 raise CandidateTaskError("candidate execution failed")
-            await self.task.measure(case, outcome.output, result)
+            try:
+                await self.task.measure(case, outcome.output, result)
+            except CandidateTaskError:
+                result["diagnostics"]["candidate_reported"].setdefault("protocol", "invalid_answer")
+                raise
         except CandidateTaskError:
             result["error_category"] = "task_failure"
         except Exception:  # noqa: BLE001 - never persist provider diagnostics or private case content
@@ -335,16 +459,46 @@ class Evaluator:
                 result["token_usage_reports"] = getattr(gateway, "token_usage_reports", {})
                 result["estimated_cost_usd"] = getattr(gateway, "estimated_cost_usd", 0.0)
                 result["priced_reports"] = getattr(gateway, "priced_reports", 0)
+                result["diagnostics"]["runtime_observed"].update(
+                    {
+                        "model_calls": result["model_calls"],
+                        "model_usage_reports": result["model_usage_reports"],
+                        "tokens": result["tokens"],
+                        "estimated_cost_usd": result["estimated_cost_usd"],
+                    }
+                )
             if result["fault"]:
                 result["accepted"] = False
             result.setdefault("latency_seconds", round(time.monotonic() - started, 6))
+            result["diagnostics"]["runtime_observed"]["latency_seconds"] = result["latency_seconds"]
             journal.append("evaluation.completed", error_category=result["error_category"])
+        self._finalize_diagnostics(result)
         return result
+
+    def _comparison_diagnostics(self, report: dict[str, Any]) -> list[dict[str, Any]]:
+        case_diagnostics = []
+        for case in report.get("cases", []):
+            diagnostics = case.get("diagnostics") or self._empty_diagnostics()
+            candidate = {
+                key: value for key, value in diagnostics.get("candidate_reported", {}).items() if key != "trace"
+            }
+            candidate["trace_available_in_report"] = "trace" in diagnostics.get("candidate_reported", {})
+            case_diagnostics.append(
+                {
+                    "case_id": case.get("case_id"),
+                    "group": case.get("group"),
+                    "trusted": diagnostics.get("trusted", {}),
+                    "runtime_observed": diagnostics.get("runtime_observed", {}),
+                    "candidate_reported": candidate,
+                }
+            )
+        return case_diagnostics
 
     async def run(self, snapshot: bytes, *, sealed: bool = False) -> tuple[dict[str, Any], Path]:
         """Only the host can select holdout; the Agent-facing tool takes no parameters."""
-        if self.corpus is not None and await asyncio.to_thread(corpus_identity, self.corpus) != self.corpus_digest:
-            raise BoundaryError("trusted corpus snapshot changed")
+        current_manifest = validate_published_benchmark(self.config.evaluation.benchmark_manifest, corpus=self.corpus)
+        if current_manifest["manifest_digest"] != self.manifest_digest:
+            raise BoundaryError("published benchmark manifest changed")
         cases = self.holdout if sealed else self.development
         split = "holdout" if sealed else "development"
         directory = private_directory(self.root / f"{split}-{uuid.uuid4().hex}")
@@ -353,8 +507,9 @@ class Evaluator:
             await self.run_case(snapshot, case, private_directory(directory / f"case-{index:06d}"))
             for index, case in enumerate(cases)
         ]
-        if self.corpus is not None and await asyncio.to_thread(corpus_identity, self.corpus) != self.corpus_digest:
-            raise BoundaryError("trusted corpus snapshot changed during evaluation")
+        current_manifest = validate_published_benchmark(self.config.evaluation.benchmark_manifest, corpus=self.corpus)
+        if current_manifest["manifest_digest"] != self.manifest_digest:
+            raise BoundaryError("published benchmark manifest changed during evaluation")
         metrics = aggregate(results)
         metrics["groups"] = {
             group: aggregate([item for item in results if item["group"] == group])
@@ -365,12 +520,160 @@ class Evaluator:
             "snapshot_digest": digest(snapshot),
             "baseline_digest": digest(self.baseline),
             "dataset_digest": self.holdout_hash if sealed else self.development_hash,
+            "benchmark_manifest_digest": self.manifest_digest,
             "environment": {**self.environment, "dependency_locks": dependency_identity(snapshot)},
             "metrics": metrics,
             "cases": results,
         }
         write_new(directory / "report.json", json.dumps(report, indent=2).encode())
         return report, directory
+
+    @staticmethod
+    def _summarize_cases(reports: list[dict[str, Any] | None], case_ids: list[str]) -> dict[str, Any]:
+        per_case: dict[str, Any] = {}
+        counts = {"stable_pass": 0, "stable_fail": 0, "fluctuating": 0, "incomplete": 0}
+        for case_id in case_ids:
+            passed: list[bool | None] = []
+            for report in reports:
+                if report is None:
+                    passed.append(None)
+                    continue
+                found = next((item for item in report.get("cases", []) if item.get("case_id") == case_id), None)
+                passed.append(None if found is None else bool(found.get("accepted")) and not bool(found.get("fault")))
+            values = [value for value in passed if value is not None]
+            if len(values) != len(passed) or not values:
+                classification = "incomplete"
+            elif all(values):
+                classification = "stable_pass"
+            elif not any(values):
+                classification = "stable_fail"
+            else:
+                classification = "fluctuating"
+            counts[classification] += 1
+            per_case[case_id] = {
+                "passed": passed,
+                "classification": classification,
+                "fluctuations": int(classification == "fluctuating"),
+            }
+        return {
+            "per_case": per_case,
+            "classification_counts": counts,
+            "fluctuation_count": counts["fluctuating"],
+        }
+
+    @staticmethod
+    def _summarize_scores(scores: list[float | None]) -> dict[str, Any]:
+        values = [
+            float(value)
+            for value in scores
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+        ]
+        return {
+            "scores": scores,
+            "valid_count": len(values),
+            "mean": statistics.mean(values) if values else None,
+            "standard_deviation": statistics.stdev(values) if len(values) > 1 else 0.0 if values else None,
+        }
+
+    async def replicate_development(self, snapshot: bytes, repetitions: int | None = None) -> dict[str, Any]:
+        """Run fresh host evaluations for baseline and a fixed snapshot; never reuse cached scores."""
+        count = self.config.evaluation.replication_count if repetitions is None else repetitions
+        if type(count) is not int or not 1 <= count <= 20:
+            raise BoundaryError("replication count must be between 1 and 20")
+        metric = self.config.evaluation.primary_metric
+        case_ids = [case.case_id for case in self.development]
+        baseline_reports: list[dict[str, Any] | None] = []
+        candidate_reports: list[dict[str, Any] | None] = []
+        attempts = []
+        for index in range(count):
+            baseline_report = candidate_report = None
+            status = "completed"
+            failure = None
+            try:
+                baseline_report, _ = await self.run(self.baseline, sealed=False)
+                candidate_report, _ = await self.run(snapshot, sealed=False)
+            except Exception as exc:  # noqa: BLE001 - record interrupted/failed attempts without provider details
+                status = "failed"
+                failure = "integrity_failure" if isinstance(exc, BoundaryError) else "evaluation_failed"
+            baseline_score = None
+            candidate_score = None
+            if baseline_report is not None:
+                value = baseline_report.get("metrics", {}).get(metric)
+                if type(value) in {int, float} and math.isfinite(value):
+                    baseline_score = value
+            if candidate_report is not None:
+                value = candidate_report.get("metrics", {}).get(metric)
+                if type(value) in {int, float} and math.isfinite(value):
+                    candidate_score = value
+            if status == "completed" and (baseline_score is None or candidate_score is None):
+                status = "incomplete"
+                failure = "missing_metric"
+
+            def case_outcomes(report):
+                if report is None:
+                    return {case_id: None for case_id in case_ids}
+                by_id = {item.get("case_id"): item for item in report.get("cases", [])}
+                return {
+                    case_id: (
+                        None
+                        if case_id not in by_id
+                        else bool(by_id[case_id].get("accepted")) and not bool(by_id[case_id].get("fault"))
+                    )
+                    for case_id in case_ids
+                }
+
+            baseline_cases = case_outcomes(baseline_report)
+            candidate_cases = case_outcomes(candidate_report)
+            attempts.append(
+                {
+                    "repetition": index + 1,
+                    "status": status,
+                    "error_category": failure,
+                    "score": candidate_score,
+                    "baseline_score": baseline_score,
+                    "baseline_cases": baseline_cases,
+                    "candidate_cases": candidate_cases,
+                }
+            )
+            baseline_reports.append(baseline_report)
+            candidate_reports.append(candidate_report)
+        baseline_scores = [item["baseline_score"] for item in attempts]
+        candidate_scores = [item["score"] for item in attempts]
+        baseline_aa = {
+            **self._summarize_scores(baseline_scores),
+            **self._summarize_cases(baseline_reports, case_ids),
+        }
+        candidate_summary = {
+            **self._summarize_scores(candidate_scores),
+            **self._summarize_cases(candidate_reports, case_ids),
+        }
+        complete = all(item["status"] == "completed" for item in attempts)
+        return {
+            "replication_id": uuid.uuid4().hex,
+            "created_at": datetime.now(UTC).isoformat(),
+            "snapshot_digest": digest(snapshot),
+            "baseline_digest": digest(self.baseline),
+            "dataset_digest": self.development_hash,
+            "corpus_digest": self.corpus_digest,
+            "benchmark_manifest_digest": self.manifest_digest,
+            "evaluation_context": self.environment,
+            "metric": metric,
+            "replication_count": count,
+            "completed_count": sum(item["status"] == "completed" for item in attempts),
+            "failed_count": sum(item["status"] == "failed" for item in attempts),
+            "incomplete_count": sum(item["status"] == "incomplete" for item in attempts),
+            "complete": complete,
+            "scores": candidate_summary["scores"],
+            "valid_count": candidate_summary["valid_count"],
+            "mean": candidate_summary["mean"],
+            "standard_deviation": candidate_summary["standard_deviation"],
+            "per_case": candidate_summary["per_case"],
+            "classification_counts": candidate_summary["classification_counts"],
+            "fluctuation_count": candidate_summary["fluctuation_count"],
+            "baseline_aa": baseline_aa,
+            "candidate": candidate_summary,
+            "attempts": attempts,
+        }
 
     async def development_evaluation(self, snapshot: bytes) -> tuple[dict[str, Any], Path]:
         if self.baseline_development is None:
@@ -394,6 +697,11 @@ class Evaluator:
             "snapshot_digest": candidate["snapshot_digest"],
             "dataset_digest": candidate["dataset_digest"],
             "corpus_digest": self.corpus_digest,
+            "benchmark_manifest_digest": self.manifest_digest,
+            "diagnostics": {
+                "baseline": self._comparison_diagnostics(baseline),
+                "candidate": self._comparison_diagnostics(candidate),
+            },
             "verdict": (
                 acceptance(baseline["metrics"], candidate["metrics"], self.config.evaluation)
                 if self.corpus_digest is not None

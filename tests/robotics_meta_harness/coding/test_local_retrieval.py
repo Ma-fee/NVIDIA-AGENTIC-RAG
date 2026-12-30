@@ -31,6 +31,7 @@ from robotics_meta_harness.evaluation.evaluator import RetrievalQATask
 from robotics_meta_harness.meta.artifacts import extract_snapshot
 
 from .test_boundaries import settings
+from .test_boundaries import write_manifest
 
 REPO = Path(__file__).resolve().parents[3]
 
@@ -423,7 +424,7 @@ process, base_url = start_local_retrieval(
 try:
     result = httpx.post(base_url + '/chunk-search', json={'query': payload['question'], 'top_k': 1}).json()
     chunk = result['chunks'][0]
-    print(json.dumps({'answer': chunk['text'], 'citations': [chunk['id']], 'tool_calls': 1}))
+    print(json.dumps({'status': 'answered', 'answer': chunk['text'], 'citations': [chunk['id']], 'tool_calls': 1}))
 finally:
     stop(process)
 """)
@@ -451,6 +452,12 @@ async def test_candidate_retrieval_change_is_visible_to_frozen_evaluation(tmp_pa
                 }
             ]
         )
+    )
+    write_manifest(
+        config.evaluation.benchmark_manifest,
+        corpus,
+        dev,
+        config.evaluation.holdout_dataset,
     )
     expected_corpus = corpus_identity(corpus)
     copies = []
@@ -516,7 +523,7 @@ async def test_candidate_retrieval_change_is_visible_to_frozen_evaluation(tmp_pa
     assert len(set(copies)) == 2 and corpus_identity(corpus) == expected_corpus
     with sqlite3.connect(corpus / "catalog.sqlite3") as database:
         database.execute("UPDATE items SET text='changed after staging' WHERE id='ref-1'")
-    with pytest.raises(BoundaryError, match="corpus snapshot changed"):
+    with pytest.raises(BoundaryError, match="corpus.*(mismatch|changed)"):
         await evaluator.run(candidate)
 
 

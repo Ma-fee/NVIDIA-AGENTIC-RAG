@@ -43,9 +43,16 @@ python -m robotics_meta_harness.dataset.publish \
   --output /private/path/to/robotics-qa-v1
 ```
 
+The manifest's `approved_records` maps each published case ID to its approved bank record digest. This is
+host publication provenance, not a digital signature or expert human approval; never overwrite an existing
+published directory—publish a newly reviewed version instead. Formal Meta evaluation requires
+`META_CORPUS_SNAPSHOT` and `META_BENCHMARK_MANIFEST` and rejects missing files, changed
+answers/questions/reference IDs, changed corpus data, digest mismatches, missing approval provenance or
+approval entries that do not cover exactly the published cases.
+
 Publication rejects reused case IDs, normalized questions, case families, source documents, and identical normalized evidence text **across** splits (case IDs and questions are also required to be unique within each split). It validates the selected records and corpus again and refuses to overwrite a version. This does not detect every semantic duplicate, related edition, or prior exposure; review those before publication. A holdout must not contain cases previously exposed to Target or Meta optimization. The authoring bank and approval plan are host-owned and must never enter a candidate snapshot, development tool, or shared experiment log.
 
-Use the resulting `development.json` and `holdout.json` as `META_DEVELOPMENT_DATASET` and `META_HOLDOUT_DATASET` with the [Meta Harness evaluator](robotics-meta-research.md). The manifest records both split digests, provenance record IDs, and the corpus digest. Retain the original snapshot and use the *same* splits, corpus, evaluator and judge settings for paired comparisons; publish a new version instead of editing a published file. Keep the holdout file and manifest host-only. Generation alone does not measure difficulty, Target improvement, or generalization.
+Use the resulting `development.json` and `holdout.json` as `META_DEVELOPMENT_DATASET` and `META_HOLDOUT_DATASET` and `manifest.json` as `META_BENCHMARK_MANIFEST` with the [Meta Harness evaluator](robotics-meta-research.md). The manifest records both split digests, provenance record IDs, the corpus digest and approval metadata. Retain the original snapshot and use the *same* splits, corpus, evaluator and judge settings for paired comparisons; publish a new version instead of editing a published file. Keep the holdout file and manifest host-only. Generation alone does not measure difficulty, Target improvement, or generalization.
 
 ## Design references
 

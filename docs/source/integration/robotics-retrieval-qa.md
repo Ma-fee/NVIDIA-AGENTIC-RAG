@@ -27,6 +27,11 @@ The result retains `status`, `question`, `answer`, `citations`, `termination_rea
 `model_calls`, `tool_calls`, `retrieval_calls`, `skill_calls`, `elapsed_seconds`, and `trace`. Tool trace entries
 contain only a tool name and status, not arguments, result bodies or provider exceptions. Counts are agent-level
 observations, not HTTP retry or billing totals. The question, answer and evidence IDs in the result remain sensitive.
+Candidate Target parsing and trusted host validation share one output protocol in `common/protocol.py`: final
+answers use only `answered` or `insufficient_evidence`, contain at most 20 unique nonempty citation IDs (each at
+most 256 characters), and bounded answer text. Unknown status, duplicates, blank IDs and 21 citations are rejected
+consistently. The host still independently resolves cited IDs against its frozen ready corpus; Target-reported
+`observed_chunk_ids` and counts are diagnostics, not trusted host attestations.
 
 `decision_instructions` on `retrieval_qa_agent` is an optional instruction field for controlled experiments, appended
 to the fixed base prompt. The CLI profile sets `active_snapshot_root` to `ROBOTICS_EVOLUTION_ROOT` (default

@@ -18,10 +18,17 @@ from .corpus import Corpus
 from .corpus import Draft
 from .corpus import Review
 from .corpus import encode
+from .manifest import MANIFEST_FILENAME
+from .manifest import MANIFEST_SCHEMA_VERSION
+from .manifest import encode_manifest
+from .manifest import split_digest
 
 
 def publish(corpus: Corpus, bank: Path, plan: dict, output: Path) -> None:
-    """Only the host selects approved record digests and their permanent split."""
+    """Only the host selects record digests and their permanent split.
+
+    The manifest records content digests and approval provenance; hashes are not signatures.
+    """
     for path in (bank, output):
         if any(p.is_symlink() for p in (path, *path.parents)):
             raise BoundaryError("symlink in publication path")
@@ -70,12 +77,12 @@ def publish(corpus: Corpus, bank: Path, plan: dict, output: Path) -> None:
     for split, cases in splits.items():
         data = encode([case.model_dump() for case in cases])
         write_new(output / f"{split}.json", data)
-        hashes[split] = digest(data)
+        hashes[split] = split_digest(data)
     write_new(
-        output / "manifest.json",
-        encode(
+        output / MANIFEST_FILENAME,
+        encode_manifest(
             {
-                "schema_version": 1,
+                "schema_version": MANIFEST_SCHEMA_VERSION,
                 "corpus_digest": corpus.identity,
                 "split_digests": hashes,
                 "approved_records": provenance,

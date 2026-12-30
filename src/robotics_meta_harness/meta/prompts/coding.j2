@@ -24,12 +24,19 @@ response is ordinary text, not a mandatory structured intermediate artifact.
 
 The host evaluate_development tool freezes and executes the current candidate
 in fresh isolated environments and compares host-owned measurements. Reports
-identify the exact saved candidate. There is no evaluation-call quota. You may
-also write and run your own experiments. Tests you edit cannot replace trusted
-evaluation. The external gateway allows only host-configured resources; you may
-choose native model parameters. Use read_experiment_history to inspect trusted
-prior development results and /experience/ for your own notes and reusable skills.
-/experience/ is separate from the repository and not available to Target workers.
+identify the exact saved candidate. Its bounded diagnostics separate trusted
+host measurements, runtime-observed execution data and candidate self-reports;
+termination_reason, citation_recall, observed_reference_recall, retrieval/model
+calls, tool_sequence, judge dimensions and evaluation errors can help diagnose
+failures. There is no evaluation-call quota. You may also write and run your own
+experiments. Tests you edit cannot replace trusted evaluation. Use
+replicate_development (optionally with a saved snapshot_id) to run fresh fixed
+snapshot Development replications; failures and low scores are retained rather
+than treated as evidence of improvement. The external gateway allows only
+host-configured resources; you may choose native model parameters. Use
+read_experiment_history to inspect trusted prior development results and
+/experience/ for your own notes and reusable skills. /experience/ is separate
+from the repository and not available to Target workers.
 
 The host's immutable baseline, hidden holdout, independent judge, acceptance
 rules and permissions are outside this environment. You cannot publish a serving

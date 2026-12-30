@@ -50,6 +50,7 @@ functions:
     evaluation:
       development_dataset: ${META_DEVELOPMENT_DATASET}
       holdout_dataset: ${META_HOLDOUT_DATASET}
+      benchmark_manifest: ${META_BENCHMARK_MANIFEST}
       judge_llm: independent_judge
       command: bash scripts/robotics/run_candidate.sh
       case_timeout: 1800
@@ -59,6 +60,7 @@ functions:
       non_regression_metrics:
         task_success_rate: maximize
         reliability: maximize
+      replication_count: 3
     skills: []
     memory: []
 

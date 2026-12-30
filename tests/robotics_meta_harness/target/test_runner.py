@@ -17,6 +17,7 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from pydantic import Field
 
 from robotics_meta_harness.target.agent import RetrievalQARunner
+from robotics_meta_harness.target.agent import parse_answer
 
 
 class ScriptedModel(FakeMessagesListChatModel):
@@ -33,11 +34,39 @@ class ScriptedModel(FakeMessagesListChatModel):
 
 
 def answer(*ids):
-    return AIMessage(content=json.dumps({"answer": "test answer", "citations": list(ids)}))
+    citations = list(ids)
+    return AIMessage(
+        content=json.dumps(
+            {
+                "status": "answered" if citations else "insufficient_evidence",
+                "answer": "test answer",
+                "citations": citations,
+            }
+        )
+    )
 
 
 def call(name, call_id, **arguments):
     return {"id": call_id, "name": name, "args": arguments}
+
+
+def test_output_protocol_accepts_twenty_citations_and_rejects_invalid_status_or_shape():
+    twenty = [f"r{i}" for i in range(20)]
+    parsed = parse_answer(json.dumps({"status": "answered", "answer": " x ", "citations": twenty}))
+    assert parsed.answer == "x" and parsed.citations == twenty
+    invalid_payloads = [
+        {"status": "mystery", "answer": "x", "citations": []},
+        {"status": "error", "answer": "x", "citations": []},
+        {"answer": "x", "citations": []},
+        {"status": "answered", "answer": "x", "citations": twenty + ["r20"]},
+        {"status": "answered", "answer": "x", "citations": ["r1", "r1"]},
+        {"status": "answered", "answer": "x", "citations": [" "]},
+        {"status": "answered", "answer": "x", "citations": []},
+        {"status": "insufficient_evidence", "answer": "x", "citations": ["r" * 257]},
+    ]
+    for payload in invalid_payloads:
+        with pytest.raises(ValueError):
+            parse_answer(json.dumps(payload))
 
 
 @tool

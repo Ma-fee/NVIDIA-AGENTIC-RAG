@@ -28,7 +28,9 @@ class FakeModel(FakeMessagesListChatModel):
 
 class FakeBuilder:
     def __init__(self, missing=None):
-        self.model = FakeModel(responses=[AIMessage(content='{"answer":"Not enough","citations":[]}')])
+        self.model = FakeModel(
+            responses=[AIMessage(content='{"status":"insufficient_evidence","answer":"Not enough","citations":[]}')]
+        )
         self.missing = missing
 
     async def get_llm(self, *_args, **_kwargs):

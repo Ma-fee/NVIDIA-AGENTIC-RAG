@@ -24,13 +24,15 @@ SPDX-License-Identifier: Apache-2.0
 | `target.retrieval_url` / `request_timeout` | 可选只读文档服务（仅 coding，不供评测）及上游请求超时。 |
 | `target.model_resources` | 宿主控制的别名到模型、endpoint、SecretStr 和允许端点的映射，支持 `embeddings` / `rerank`。 |
 | `target.max_request_bytes` / `max_connections` | 网关输入字节与并发连接限制；需与 Bridge 池策略协调。 |
-| `evaluation.corpus_snapshot` | 默认读取 `META_CORPUS_SNAPSHOT`；与服务只读挂载的冻结语料必须一致。 |
-| `evaluation.development_dataset` / `holdout_dataset` | 宿主独立数据路径；会话冻结，恢复时拒绝改变。 |
+| `evaluation.corpus_snapshot` | 默认读取 `META_CORPUS_SNAPSHOT`；正式评测必须配置，并与发布清单及服务只读挂载的冻结语料一致。 |
+| `evaluation.development_dataset` / `holdout_dataset` | 宿主独立的发布题集路径；必须与 `benchmark_manifest` 中的 split digest 一致。 |
+| `evaluation.benchmark_manifest` | 默认读取 `META_BENCHMARK_MANIFEST`；指向发布器的 `manifest.json`。正式评测校验 split/corpus digest 及 `approved_records` 对全部题目的覆盖；digest 只证明内容完整性，不是数字签名或人工专家批准。 |
 | `evaluation.judge_llm` | 无工具的独立 Judge 模型别名。 |
 | `evaluation.command` | 宿主选定的 Target 进程协议；stdin 只有 question，stdout 是 answer/citations JSON。实际实现来自候选代码。 |
 | `evaluation.case_timeout` | 每题进程超时保护，默认 1800 秒。 |
 | `evaluation.primary_metric` / `direction` / `minimum_improvement` | 宿主选定目标指标、方向及最小变化，不固定要求引用召回提升。 |
 | `evaluation.non_regression_metrics` | 指标到 `maximize` / `minimize` 的守护规则；未知或不可用指标使评测无效。 |
+| `evaluation.replication_count` | 独立 Development 复验次数，默认 3（范围 1–20）。每轮重新执行 baseline 与候选，不使用缓存分数；失败/未完成轮次明确记录。 |
 | `skills` / `memory` | Deep Agents 原生路径，位于候选沙箱内；不扩大权限。 |
 
 常驻服务和 Docker worker 池使用独立的 `deploy/sandbox/service.yml`：`image`、`coding_workers`、

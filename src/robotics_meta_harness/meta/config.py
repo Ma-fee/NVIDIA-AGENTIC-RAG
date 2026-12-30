@@ -54,6 +54,7 @@ class EvaluationConfig(BaseModel):
 
     development_dataset: str
     holdout_dataset: str
+    benchmark_manifest: str | None = None
     judge_llm: LLMRef
     # Candidate may edit this implementation, but cannot replace this host-selected invocation.
     command: str = "bash scripts/robotics/run_candidate.sh"
@@ -65,6 +66,7 @@ class EvaluationConfig(BaseModel):
     non_regression_metrics: dict[str, Literal["maximize", "minimize"]] = Field(
         default_factory=lambda: {"task_success_rate": "maximize", "reliability": "maximize"}
     )
+    replication_count: int = Field(default=3, ge=1, le=20)
 
     @field_validator("primary_metric")
     @classmethod

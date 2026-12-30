@@ -10,6 +10,7 @@ Run with META_LIVE_CONFIG=/private/host-config.yml pytest -s .../test_live_auton
 import json
 import os
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -18,6 +19,7 @@ from robotics_meta_harness.meta.config import SessionRequest
 from robotics_meta_harness.meta.sandbox import CandidateSandbox
 
 from .test_boundaries import archive
+from .test_boundaries import write_manifest
 
 
 @pytest.mark.integration
@@ -65,6 +67,17 @@ async def test_live_agent_receives_only_goal_and_improves_disposable_target(tmp_
         )
     config = load_config(config_path)
     original = config.functions["meta_harness"]
+    corpus_root = (
+        Path(original.evaluation.corpus_snapshot).expanduser() if original.evaluation.corpus_snapshot else None
+    )
+    if corpus_root is None or not (corpus_root / "catalog.sqlite3").is_file():
+        pytest.skip("live config requires an immutable corpus snapshot for formal evaluation")
+    manifest_path = write_manifest(
+        tmp_path / "manifest.json",
+        corpus_root,
+        tmp_path / "development.json",
+        tmp_path / "holdout.json",
+    )
     # Fail/skip BEFORE model calls if genuine service isolation is unavailable. Evaluation role resets itself.
     try:
         probe = CandidateSandbox(tmp_path / "probe", archive(), original.sandbox, role="evaluation")
@@ -75,6 +88,7 @@ async def test_live_agent_receives_only_goal_and_improves_disposable_target(tmp_
         update={
             "development_dataset": str(tmp_path / "development.json"),
             "holdout_dataset": str(tmp_path / "holdout.json"),
+            "benchmark_manifest": str(manifest_path),
             "command": "python main.py",
         }
     )

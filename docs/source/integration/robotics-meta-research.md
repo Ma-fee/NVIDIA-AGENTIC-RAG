@@ -227,7 +227,8 @@ config) for both service clients and Agent commands. Exiting a coding process me
 set -a; . deploy/.env; set +a
 unset ALL_PROXY all_proxy
 # Set META_MODEL/META_API_KEY, JUDGE_MODEL/JUDGE_API_KEY, TARGET_MODEL/TARGET_API_KEY/
-# TARGET_BASE_URL, META_CORPUS_SNAPSHOT, META_DEVELOPMENT_DATASET and META_HOLDOUT_DATASET privately.
+# TARGET_BASE_URL, META_CORPUS_SNAPSHOT, META_BENCHMARK_MANIFEST,
+# META_DEVELOPMENT_DATASET and META_HOLDOUT_DATASET privately.
 uv run --no-sync nat validate --config_file configs/config_cli_meta_harness.yml
 uv run --no-sync python -m robotics_meta_harness.meta run \
   --session coding-001 \
@@ -272,6 +273,35 @@ record states its metric, experiment and selection scope; it is not a holdout re
 A final snapshot modified after evaluation is explicitly `not_evaluated`, even if an earlier snapshot
 scored well. Comparisons with changed baseline, dataset, corpus or evaluator environment cannot be mixed
 into this lineage. Existing historical sessions without these records are not retroactively certified.
+
+Formal sessions require `META_CORPUS_SNAPSHOT` and `META_BENCHMARK_MANIFEST` to point at the immutable
+corpus and the publisher's `manifest.json` beside `development.json` and `holdout.json`. The host validates
+both split hashes, the actual corpus digest, and that `approved_records` covers every published case with a
+valid approved record digest before freezing the session. This is content integrity and host publication
+provenance, not publisher authentication or expert human approval: SHA-256 is not a digital signature and
+does not prove who approved a release. The verified manifest digest is part of the persisted evaluation
+identity and is checked again before and after evaluation. Missing files, missing or mismatched approval
+provenance, changed reference labels, changed evidence IDs or changed corpus data fail closed for new and
+resumed sessions.
+
+Development feedback keeps bounded diagnostics in three separate buckets: host-computed `trusted`
+(`citation_recall`, `citation_validity`, Judge dimensions, contract and evaluation error), gateway/runtime
+`runtime_observed` execution data (`exit_code`, `truncated`, execution status, `model_calls`, usage and
+latency), and untrusted `candidate_reported` fields (`termination_reason`, `observed_chunk_ids`, computed
+`observed_reference_recall`, retrieval/model/tool counts, `tool_sequence` and a bounded trace). Candidate
+claims are never used to change trusted scores. Raw traces remain in the private development `report.json`;
+`comparison.json` exposes compact per-case diagnostics and the report remains available through the
+existing exported artifact path. Holdout feedback is host-only and is never included in Meta-accessible
+development reports or history.
+
+The Meta can request fresh fixed-snapshot Development replications with `replicate_development` (optionally
+selecting a saved `snapshot_id`). The default `evaluation.replication_count` is three and is configurable;
+each round executes baseline and candidate again without reusing cached scores. The persisted replication
+record keeps every round score, mean, sample standard deviation, per-case outcomes, baseline A/A
+classification (`stable_pass`, `stable_fail`, `fluctuating` or `incomplete`), fluctuation counts and failed
+or incomplete attempts. Search `historical_best_candidate` remains best-observed single-run evidence only;
+`validated_replication` is separate and requires a complete context-matching replication. Unreplicated
+single-run highs are not validated gains, and holdout remains host-only after candidate selection.
 An observation-copy failure no longer discards trusted results or counts as a safety violation: results
 remain durable on the host, and feedback reports `observation_export_status: failed` with no exported path.
 
@@ -316,9 +346,13 @@ reference correctness still require trusted data curation: an automated equality
 historical independence. The host freezes the datasets for the session and rejects changes on resume.
 
 Only the question enters a fresh Target process. References and judge instructions remain host-side.
-Candidate stdout contains `answer` and `citations`, never trusted scores. Citation IDs are checked against
-host-side corpus data; changed chunk IDs can include `citation_evidence` mapping to an original `source_id`
-and exact `excerpt`. The independent judge assesses correctness, completeness, groundedness and citation
+Candidate stdout contains `answer` and `citations`, never trusted scores. Target and Evaluator share one
+protocol: at most 20 unique nonempty citation IDs (each at most 256 characters), bounded answer text, and
+only `answered` or `insufficient_evidence` status. Unknown status or malformed output is rejected; the host
+re-validates independently and does not trust candidate-side checks. Citation IDs are checked against the
+host's frozen ready corpus data; changed chunk IDs can include `citation_evidence` mapping to an original
+`source_id` and exact `excerpt`. Observation during a candidate invocation is enforced inside Target, not
+attested by the trusted host, so `observed_chunk_ids` remains candidate-reported diagnostics. The independent judge assesses correctness, completeness, groundedness and citation
 quality against verified evidence. These are model judgments, not proofs. Failures stay in the denominator;
 provider/measurement and access failures invalidate acceptance, while successfully recovered upstream errors
 are counted. The host configures a primary metric, direction and optional non-regression metrics; default is
@@ -327,8 +361,8 @@ estimated cost are null unless all required provider usage and host prices are a
 counts are labeled untrusted and cannot be chosen as an acceptance objective. Model aliases can still be
 silently repointed; operators must attest immutable provider revisions.
 
-Development reports contain metrics and identities, not question, answer, retrieval body or provider
-exception. Host records are private 0600 files in 0700 directories. Candidate-owned experimental logs live
+Development reports contain metrics, identities and bounded diagnostics, not question, answer, retrieval
+body or provider exception. Host records are private 0600 files in 0700 directories. Candidate-owned experimental logs live
 in `/scratch`; the host journal is separate.
 
 Only the host can open holdout:

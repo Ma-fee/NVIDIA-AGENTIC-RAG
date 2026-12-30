@@ -111,6 +111,15 @@ async def test_stock_graph_recovers_errors_edits_and_evaluates_same_tree_then_re
                 "snapshot_digest": digest(data),
                 "verdict": "eligible_for_host_review",
                 "candidate": {config.evaluation.primary_metric: 1.0},
+                "diagnostics": {
+                    "candidate": [
+                        {
+                            "case_id": "development",
+                            "trusted": {"citation_recall": 1.0},
+                            "candidate_reported": {"termination_reason": "submitted"},
+                        }
+                    ]
+                },
             }
             (path / "comparison.json").write_text(json.dumps(comparison))
             return comparison, path
@@ -155,6 +164,8 @@ async def test_stock_graph_recovers_errors_edits_and_evaluates_same_tree_then_re
     assert "Improve the target project" not in journal
     history = json.loads(session.history.path.read_text())
     assert history["snapshot_digest"] == outcome["snapshot_id"]
+    assert history["diagnostics"]["candidate"][0]["trusted"]["citation_recall"] == 1.0
+    assert any("termination_reason" in str(content) and "citation_recall" in str(content) for content in model.observed)
     assert outcome["delivery"]["evaluation_status"] == "evaluated"
     assert outcome["delivery"]["historical_best_candidate"]["snapshot_digest"] == outcome["snapshot_id"]
     assert json.loads(Path(outcome["delivery_manifest"]).read_text()) == outcome["delivery"]
@@ -231,6 +242,76 @@ async def test_completed_graph_retries_failed_snapshot_without_replaying_model(t
     with pytest.raises(BoundaryError, match="unfinished delivery"):
         await session.run(SessionRequest(session_id=session.session_id))
     assert len(attempts) == 2
+
+
+async def test_meta_can_replicate_current_or_selected_snapshot_through_tool(tmp_path, monkeypatch):
+    config = settings(tmp_path)
+    baseline_bytes = archive()
+    candidate_bytes = archive(content=b"candidate")
+    selected_bytes = archive(content=b"selected candidate")
+    replicated = []
+
+    class ReplicationSandbox(CandidateSandbox):
+        def __init__(self, root, *_args, **_kwargs):
+            self.root = private_directory(root)
+            (self.root / "service-lease.json").touch()
+
+        def snapshot(self):
+            return candidate_bytes
+
+        def close(self):
+            pass
+
+    class ReplicationEvaluator:
+        def __init__(self, *args):
+            self.development = []
+            self.environment = {"fixture": True}
+
+        async def replicate_development(self, snapshot):
+            replicated.append(snapshot)
+            return {
+                "replication_id": "7" * 32,
+                "created_at": "2026-01-01T00:00:00+00:00",
+                "snapshot_digest": digest(snapshot),
+                "baseline_digest": digest(baseline_bytes),
+                "dataset_digest": "dataset",
+                "corpus_digest": "c" * 64,
+                "evaluation_context": {"fixture": True},
+                "replication_count": 3,
+                "completed_count": 3,
+                "failed_count": 0,
+                "incomplete_count": 0,
+                "complete": True,
+                "scores": [0.4, 0.4, 0.4],
+                "mean": 0.4,
+                "standard_deviation": 0.0,
+                "classification_counts": {"stable_pass": 1, "stable_fail": 0, "fluctuating": 0, "incomplete": 0},
+                "fluctuation_count": 0,
+                "baseline_aa": {"mean": 0.5},
+                "attempts": [],
+            }
+
+    session = CodingSession(config, "replication-tool", ScriptedModel(responses=[]), None)
+    selected_id = session.save_snapshot(selected_bytes)
+    model = ScriptedModel(
+        responses=[
+            call("replicate_development", snapshot_id=selected_id),
+            call("replicate_development"),
+            AIMessage(content="Replication requested."),
+        ]
+    )
+    session.model = model
+    monkeypatch.setattr("robotics_meta_harness.meta.agent.CandidateSandbox", ReplicationSandbox)
+    monkeypatch.setattr("robotics_meta_harness.meta.agent.Evaluator", ReplicationEvaluator)
+    monkeypatch.setattr(CodingSession, "baseline", lambda self: baseline_bytes)
+    outcome = await session.run(SessionRequest(session_id="replication-tool", task="Replicate selected and current."))
+    assert replicated == [selected_bytes, candidate_bytes]
+    assert outcome["delivery"]["validated_replication"]["mean"] == 0.4
+    assert outcome["delivery"]["final_validation_basis"] == "independent_development_replication"
+    events = [json.loads(line) for line in session.history.path.read_text().splitlines()]
+    assert any(event["event"] == "development.replicated" for event in events)
+    assert len(list(session.lineage.replications.glob("*.json"))) == 2
+    assert any("replication_id" in str(content) for content in model.observed)
 
 
 async def test_holdout_opening_permanently_blocks_further_optimization(tmp_path):

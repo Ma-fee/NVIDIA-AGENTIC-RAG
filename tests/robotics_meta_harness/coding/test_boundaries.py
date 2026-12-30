@@ -3,6 +3,7 @@
 
 import io
 import json
+import sqlite3
 import subprocess
 import tarfile
 import threading
@@ -13,10 +14,16 @@ import httpx
 import pytest
 from langchain_core.messages import AIMessage
 
+from robotics_meta_harness.common.corpus import corpus_identity
 from robotics_meta_harness.common.storage import BoundaryError
+from robotics_meta_harness.common.storage import digest
 from robotics_meta_harness.common.storage import write_new
+from robotics_meta_harness.evaluation.cases import Case
 from robotics_meta_harness.evaluation.cases import load_cases
+from robotics_meta_harness.evaluation.evaluator import QUALITY
+from robotics_meta_harness.evaluation.evaluator import CandidateTaskError
 from robotics_meta_harness.evaluation.evaluator import Evaluator
+from robotics_meta_harness.evaluation.evaluator import RetrievalQATask
 from robotics_meta_harness.evaluation.evaluator import acceptance
 from robotics_meta_harness.evaluation.gateway import Gateway
 from robotics_meta_harness.meta.agent import CodingSession
@@ -28,6 +35,7 @@ from robotics_meta_harness.meta.config import MetaHarnessConfig
 from robotics_meta_harness.meta.config import SandboxConfig
 from robotics_meta_harness.meta.config import SessionRequest
 from robotics_meta_harness.meta.sandbox import CandidateSandbox
+from robotics_meta_harness.target.agent import parse_answer
 
 
 def archive(name="hello.py", content=b"print('baseline')\n", *, type_=tarfile.REGTYPE):
@@ -55,20 +63,59 @@ def linked_archive(links, files=()):
     return output.getvalue()
 
 
+def fixture_corpus(tmp_path):
+    directory = tmp_path / "settings-corpus"
+    directory.mkdir(exist_ok=True)
+    with sqlite3.connect(directory / "catalog.sqlite3") as database:
+        database.execute("CREATE TABLE IF NOT EXISTS index_status(document_id, status)")
+        database.execute("CREATE TABLE IF NOT EXISTS items(id, document_id, kind, text)")
+        database.execute("INSERT OR IGNORE INTO index_status VALUES (?, 'ready')", ("d" * 64,))
+        database.execute(
+            "INSERT OR IGNORE INTO items VALUES ('ref-1', ?, 'text', 'supported reference passage')", ("d" * 64,)
+        )
+    return directory
+
+
+def write_manifest(path, corpus, development, holdout):
+    approved_records = {}
+    for split_path in (development, holdout):
+        for case in json.loads(Path(split_path).read_text()):
+            approved_records[case["case_id"]] = digest(json.dumps(case, sort_keys=True).encode())
+    manifest = {
+        "schema_version": 1,
+        "corpus_digest": corpus_identity(corpus),
+        "split_digests": {
+            "development": digest(Path(development).read_bytes()),
+            "holdout": digest(Path(holdout).read_bytes()),
+        },
+        "approved_records": approved_records,
+    }
+    Path(path).write_text(json.dumps(manifest))
+    return Path(path)
+
+
 def settings(tmp_path):
-    for name in ("dev", "holdout"):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    for name, split in (("development", "development"), ("holdout", "holdout")):
         (tmp_path / f"{name}.json").write_text(
             json.dumps(
                 [
                     {
-                        "case_id": name,
-                        "question": f"{name} question",
+                        "case_id": split,
+                        "question": f"{split} question",
                         "reference_answer": "supported",
                         "reference_chunk_ids": ["ref-1"],
                     }
                 ]
             )
         )
+    corpus = fixture_corpus(tmp_path)
+    manifest_path = write_manifest(
+        tmp_path / "manifest.json",
+        corpus,
+        tmp_path / "development.json",
+        tmp_path / "holdout.json",
+    )
     return MetaHarnessConfig(
         llm="meta",
         repository=str(tmp_path),
@@ -79,8 +126,10 @@ def settings(tmp_path):
             "api_key": "not-a-real-test-value",  # pragma: allowlist secret
         },
         evaluation={
-            "development_dataset": str(tmp_path / "dev.json"),
+            "development_dataset": str(tmp_path / "development.json"),
             "holdout_dataset": str(tmp_path / "holdout.json"),
+            "benchmark_manifest": str(manifest_path),
+            "corpus_snapshot": str(corpus),
             "judge_llm": "judge",
         },
     )
@@ -298,9 +347,11 @@ def test_session_freezes_evaluation_data_and_rejects_new_business_fields(tmp_pat
     config = settings(tmp_path)
     session = CodingSession(config, "test", None, None)
     frozen = session.freeze_evaluation()
+    metadata = json.loads((session.root / "benchmark-manifest.json").read_bytes())
+    assert set(metadata["approved_records"]) == {"development", "holdout"}
     assert Path(frozen.evaluation.holdout_dataset).read_bytes() == (tmp_path / "holdout.json").read_bytes()
     (tmp_path / "holdout.json").write_text("[]")
-    with pytest.raises(BoundaryError, match="dataset changed"):
+    with pytest.raises(BoundaryError, match="digest mismatch"):
         session.freeze_evaluation()
     with pytest.raises(ValueError):
         config.model_validate({**config.model_dump(), "max_rounds": 2})
@@ -318,7 +369,7 @@ def test_evaluation_dataset_rejects_duplicate_or_blank_labels(tmp_path, invalid)
         if invalid == "duplicate_id":
             rows[-1]["case_id"] = rows[0]["case_id"]
         else:
-            rows[-1]["question"] = " DEV   QUESTION "
+            rows[-1]["question"] = " DEVELOPMENT   QUESTION "
     elif invalid == "blank_question":
         rows[0]["question"] = "   "
     else:
@@ -326,6 +377,119 @@ def test_evaluation_dataset_rejects_duplicate_or_blank_labels(tmp_path, invalid)
     path.write_text(json.dumps(rows))
     with pytest.raises((BoundaryError, ValueError)):
         load_cases(str(path))
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "development_question",
+        "development_answer",
+        "development_evidence",
+        "holdout_answer",
+        "corpus",
+        "manifest",
+        "missing_manifest",
+        "missing_corpus",
+        "missing_approval",
+        "approval_mismatch",
+        "approval_invalid",
+    ],
+)
+def test_published_manifest_integrity_fails_closed_before_evaluation(tmp_path, mutation):
+    config = settings(tmp_path)
+    manifest_path = Path(config.evaluation.benchmark_manifest)
+    if mutation.startswith("development"):
+        path = tmp_path / "development.json"
+        rows = json.loads(path.read_text())
+        if mutation == "development_question":
+            rows[0]["question"] = "changed question"
+        elif mutation == "development_answer":
+            rows[0]["reference_answer"] = "changed answer"
+        else:
+            rows[0]["reference_chunk_ids"] = ["changed-ref"]
+        path.write_text(json.dumps(rows))
+    elif mutation == "holdout_answer":
+        path = tmp_path / "holdout.json"
+        rows = json.loads(path.read_text())
+        rows[0]["reference_answer"] = "changed holdout answer"
+        path.write_text(json.dumps(rows))
+    elif mutation == "corpus":
+        with sqlite3.connect(Path(config.evaluation.corpus_snapshot) / "catalog.sqlite3") as database:
+            database.execute("UPDATE items SET text='changed corpus' WHERE id='ref-1'")
+    elif mutation == "manifest":
+        manifest = json.loads(manifest_path.read_bytes())
+        manifest["split_digests"]["development"] = "0" * 64
+        manifest_path.write_text(json.dumps(manifest))
+    elif mutation == "missing_manifest":
+        manifest_path.unlink()
+    elif mutation == "missing_corpus":
+        config.evaluation.corpus_snapshot = None
+    elif mutation in {"missing_approval", "approval_mismatch", "approval_invalid"}:
+        manifest = json.loads(manifest_path.read_bytes())
+        if mutation == "missing_approval":
+            manifest.pop("approved_records")
+        elif mutation == "approval_mismatch":
+            manifest["approved_records"].pop(next(iter(manifest["approved_records"])))
+        else:
+            key = next(iter(manifest["approved_records"]))
+            manifest["approved_records"][key] = "not-a-hash"
+        manifest_path.write_text(json.dumps(manifest))
+    session = CodingSession(config, "integrity", None, None)
+    with pytest.raises(BoundaryError):
+        session.freeze_evaluation()
+
+
+def test_resume_revalidates_frozen_datasets_and_manifest(tmp_path):
+    config = settings(tmp_path)
+    session = CodingSession(config, "resume-integrity", None, None)
+    frozen = session.freeze_evaluation()
+    assert json.loads((session.root / "benchmark-manifest.json").read_bytes())["approved_records"]
+    copied = Path(frozen.evaluation.development_dataset)
+    original = copied.read_bytes()
+    rows = json.loads(original)
+    rows[0]["reference_answer"] = "changed after freeze"
+    copied.write_text(json.dumps(rows))
+    with pytest.raises(BoundaryError, match="dataset changed"):
+        session.freeze_evaluation()
+    copied.write_bytes(original)
+    manifest_copy = session.root / "benchmark-manifest.json"
+    manifest_raw = manifest_copy.read_bytes()
+    manifest_copy.write_bytes(manifest_raw + b" ")
+    with pytest.raises(BoundaryError, match="manifest changed"):
+        session.freeze_evaluation()
+
+
+def test_baseline_metadata_persists_verified_manifest_digest(tmp_path, monkeypatch):
+    config = settings(tmp_path)
+    session = CodingSession(config, "manifest-identity", None, None)
+    session.freeze_evaluation()
+    monkeypatch.setattr(
+        "robotics_meta_harness.meta.agent.git_snapshot", lambda repository, revision: ("revision", archive())
+    )
+    session.baseline()
+    stored = json.loads((session.root / "session.json").read_bytes())
+    assert stored["benchmark_manifest_digest"] == digest((session.root / "benchmark-manifest.json").read_bytes())
+
+
+def test_candidate_diagnostics_are_bounded_and_marked_untrusted():
+    from robotics_meta_harness.evaluation.evaluator import Evaluator
+
+    payload = {
+        "termination_reason": "timeout" * 100,
+        "observed_chunk_ids": ["private-id"] * 400,
+        "trace": [{"name": "search", "status": "error"}] * 400,
+        "retrieval_calls": 3,
+        "model_calls": 4,
+        "tool_calls": 5,
+    }
+    diagnostics = Evaluator._candidate_diagnostics(json.dumps(payload), ("private-id",))
+    assert "trusted" not in diagnostics
+    assert len(diagnostics["trace"]) <= 64
+    assert len(diagnostics["observed_chunk_ids"]) <= 64
+    assert len(diagnostics["termination_reason"]) == 128
+    assert diagnostics["observed_reference_recall"] == 1.0
+    assert Evaluator._candidate_diagnostics("not json", ())["protocol"] == "invalid_json"
+    assert Evaluator._candidate_diagnostics("[1]", ())["protocol"] == "invalid_object"
 
 
 def test_candidate_workspace_packages_resolve_to_candidate_sources(tmp_path):
@@ -396,11 +560,13 @@ async def test_evaluator_runs_frozen_code_without_reference_labels_and_preserves
     config = settings(tmp_path)
     commands, snapshots, inputs = [], [], []
     judge_responses = []
+    expected_corpus = corpus_identity(Path(config.evaluation.corpus_snapshot))
 
     class FakeSandbox:
         def __init__(self, root, snapshot, config, *, target, journal, role):
             assert role == "evaluation"
             snapshots.append(snapshot)
+            self.runtime_identity = {"corpus_digest": expected_corpus}
             self.gateway = CaseGateway()
 
         async def aexecute(self, command, **kwargs):
@@ -408,7 +574,16 @@ async def test_evaluator_runs_frozen_code_without_reference_labels_and_preserves
 
             commands.append(command)
             inputs.append(json.loads(kwargs["input_data"]))
-            answer = {"answer": "supported", "citations": ["ref-1"]}
+            answer = {
+                "status": "answered",
+                "answer": "supported",
+                "citations": ["ref-1"],
+                "termination_reason": "submitted",
+                "trace": [{"type": "tool", "name": "search", "status": "ok"}],
+                "retrieval_calls": 1,
+                "model_calls": 2,
+                "observed_chunk_ids": ["ref-1"],
+            }
             if target_fault == "invalid_contract":
                 answer["citations"] = "not a list"
             return ExecuteResponse(output=json.dumps(answer), exit_code=0, truncated=target_fault == "truncated")
@@ -441,15 +616,29 @@ async def test_evaluator_runs_frozen_code_without_reference_labels_and_preserves
     monkeypatch.setattr("robotics_meta_harness.evaluation.evaluator.CandidateSandbox", FakeSandbox)
     evaluator = Evaluator(config, tmp_path / "session", archive(), Judge(), ["not-a-real-test-value"])
     report, directory = await evaluator.run(archive(content=b"candidate"))
+    assert report["benchmark_manifest_digest"] == evaluator.manifest_digest
     assert report["metrics"]["faults"] == int(target_fault == "late_access_fault")
-    assert report["metrics"]["judge_accept_rate"] == 0.0  # No verified evidence in this unit fixture.
+    expected_accept = target_fault not in {"invalid_contract", "truncated", "late_access_fault"}
+    assert report["metrics"]["judge_accept_rate"] == float(expected_accept)
     assert report["metrics"]["recovered_provider_errors"] == int(target_fault == "recovered")
+    diagnostics = report["cases"][0]["diagnostics"]
+    assert diagnostics["trusted"]["evaluation_error"] == report["cases"][0]["error_category"]
+    assert diagnostics["candidate_reported"]["termination_reason"] == "submitted"
+    assert diagnostics["candidate_reported"]["tool_sequence"] == [{"name": "search", "status": "ok"}]
+    if target_fault == "invalid_contract":
+        assert diagnostics["candidate_reported"]["protocol"] == "invalid_answer"
+    expected_execution = "truncated" if target_fault == "truncated" else "completed"
+    assert diagnostics["runtime_observed"]["execution"] == expected_execution
+    if target_fault in {"invalid_contract", "truncated"}:
+        assert diagnostics["trusted"]["judge_dimensions"]["groundedness"] is None
+    else:
+        assert diagnostics["trusted"]["judge_dimensions"]["groundedness"] is True
     assert bool(judge_responses) == (target_fault not in {"invalid_contract", "truncated"})
-    assert inputs == [{"question": "dev question"}]
-    assert "dev question" not in commands[0]
+    assert inputs == [{"question": "development question"}]
+    assert "development question" not in commands[0]
     assert snapshots == [archive(content=b"candidate")]
     trace = (directory / "case-000000/trace.jsonl").read_text()
-    assert "dev question" not in trace and "supported" not in trace
+    assert "development question" not in trace and "supported" not in trace
 
     if target_fault is None:
 
@@ -461,3 +650,276 @@ async def test_evaluator_runs_frozen_code_without_reference_labels_and_preserves
         report, _ = await evaluator.run(archive())
         assert report["metrics"]["faults"] == report["metrics"]["case_count"] == 1
         assert report["cases"][0]["error_category"] == "evaluation_error"
+        assert report["cases"][0]["diagnostics"]["trusted"]["judge_dimensions"]["groundedness"] is None
+
+
+async def _run_single_case(tmp_path, monkeypatch, output, *, exit_code=0, truncated=False, judge_response=True):
+    config = settings(tmp_path)
+    judge_calls = []
+    expected_corpus = corpus_identity(Path(config.evaluation.corpus_snapshot))
+
+    class FakeSandbox:
+        class Gateway:
+            violations = faults = 0
+            model_calls = 3
+            usage_reports = 2
+            tokens = {"input_tokens": 10}
+            token_usage_reports = {"input_tokens": 2}
+            estimated_cost_usd = 0.01
+            priced_reports = 2
+
+        def __init__(self, *args, **kwargs):
+            self.runtime_identity = {
+                "corpus_digest": expected_corpus,
+                "image_id": "image",
+                "configuration_digest": "cfg",
+            }
+            self.gateway = self.Gateway()
+
+        async def aexecute(self, command, **kwargs):
+            from deepagents.backends.protocol import ExecuteResponse
+
+            return ExecuteResponse(output=output, exit_code=exit_code, truncated=truncated)
+
+        def close(self):
+            pass
+
+    class Judge:
+        async def ainvoke(self, messages):
+            judge_calls.append(messages[-1].content)
+            return AIMessage(content=json.dumps(dict.fromkeys(QUALITY, judge_response)))
+
+    monkeypatch.setattr("robotics_meta_harness.evaluation.evaluator.CandidateSandbox", FakeSandbox)
+    evaluator = Evaluator(config, tmp_path / "session", archive(), Judge(), [])
+    report, directory = await evaluator.run(archive(content=b"candidate"))
+    return report, directory, evaluator, judge_calls
+
+
+async def test_diagnostics_distinguish_retrieval_failure_from_citation_failure_and_ignore_forged_scores(
+    tmp_path, monkeypatch
+):
+    retrieval_failure = {
+        "status": "error",
+        "termination_reason": "runtime_error",
+        "trace": [{"type": "tool", "name": "search", "status": "error"}],
+        "retrieval_calls": 1,
+        "model_calls": 2,
+        "observed_chunk_ids": [],
+    }
+    report, _, _, calls = await _run_single_case(tmp_path, monkeypatch, json.dumps(retrieval_failure))
+    case = report["cases"][0]["diagnostics"]
+    assert case["trusted"]["contract"] is False
+    assert case["trusted"]["citation_recall"] is None
+    assert case["trusted"]["evaluation_error"] == "task_failure"
+    assert case["candidate_reported"]["termination_reason"] == "runtime_error"
+    assert case["candidate_reported"]["tool_sequence"] == [{"name": "search", "status": "error"}]
+    assert case["candidate_reported"]["observed_reference_recall"] == 0.0
+    assert case["runtime_observed"]["model_calls"] == 3
+    assert not calls
+
+    citation_failure = {
+        "status": "answered",
+        "answer": "unverified answer",
+        "citations": ["forged-ref"],
+        "termination_reason": "submitted",
+        "trace": [{"type": "tool", "name": "search", "status": "ok"}],
+        "retrieval_calls": 1,
+        "model_calls": 99,
+        "observed_chunk_ids": ["ref-1"],
+        "citation_recall": 1.0,
+        "judge_accept_rate": 1.0,
+        "accepted": True,
+        "verdict": "eligible_for_host_review",
+    }
+    report, _, _, calls = await _run_single_case(tmp_path / "citation", monkeypatch, json.dumps(citation_failure))
+    case = report["cases"][0]["diagnostics"]
+    assert case["trusted"]["contract"] is True
+    assert case["trusted"]["citation_validity"] == 0.0
+    assert case["trusted"]["citation_recall"] == 0.0
+    assert case["trusted"]["judge_dimensions"]["groundedness"] is False
+    assert case["trusted"]["accepted"] is False
+    assert case["candidate_reported"]["observed_reference_recall"] == 1.0
+    assert case["runtime_observed"]["model_calls"] == 3
+    assert "citation_recall" not in case["candidate_reported"]
+    assert "accepted" not in case["candidate_reported"]
+    assert report["metrics"]["citation_recall"] == 0.0
+    assert report["metrics"]["judge_accept_rate"] == 0.0
+    assert len(calls) == 1
+
+
+async def test_diagnostics_distinguish_timeout_parse_failure_and_legacy_missing_data(tmp_path, monkeypatch):
+    timeout_payload = {
+        "status": "error",
+        "termination_reason": "timeout",
+        "trace": [],
+        "retrieval_calls": 0,
+        "model_calls": 1,
+        "observed_chunk_ids": [],
+    }
+    report, _, _, _ = await _run_single_case(tmp_path / "timeout", monkeypatch, json.dumps(timeout_payload))
+    timeout_case = report["cases"][0]["diagnostics"]
+    assert timeout_case["candidate_reported"]["termination_reason"] == "timeout"
+    assert timeout_case["runtime_observed"]["execution"] == "completed"
+    assert timeout_case["trusted"]["evaluation_error"] == "task_failure"
+
+    report, _, _, _ = await _run_single_case(tmp_path / "parse", monkeypatch, "not json")
+    parse_case = report["cases"][0]["diagnostics"]
+    assert parse_case["candidate_reported"]["protocol"] == "invalid_json"
+    assert parse_case["runtime_observed"]["execution"] == "completed"
+    assert parse_case["trusted"]["evaluation_error"] == "task_failure"
+
+    report, _, _, _ = await _run_single_case(tmp_path / "host-timeout", monkeypatch, "", exit_code=124)
+    host_timeout = report["cases"][0]["diagnostics"]
+    assert host_timeout["runtime_observed"]["execution"] == "timeout"
+    assert host_timeout["runtime_observed"]["exit_code"] == 124
+    assert host_timeout["trusted"]["evaluation_error"] == "task_failure"
+
+    evaluator = Evaluator(settings(tmp_path / "legacy"), tmp_path / "legacy/session", archive(), object(), [])
+    legacy_report = {
+        "snapshot_digest": "a" * 64,
+        "dataset_digest": "b" * 64,
+        "metrics": {"faults": 0, "boundary_violations": 0},
+        "cases": [{"case_id": "legacy", "accepted": False, "fault": False}],
+    }
+    comparison = evaluator.compare(legacy_report, legacy_report)
+    assert comparison["diagnostics"]["candidate"][0]["trusted"]["evaluation_error"] is None
+    assert comparison["diagnostics"]["candidate"][0]["candidate_reported"]["trace_available_in_report"] is False
+
+
+async def test_development_feedback_never_contains_holdout_content(tmp_path, monkeypatch):
+    config = settings(tmp_path)
+    holdout = Path(config.evaluation.holdout_dataset)
+    rows = json.loads(holdout.read_text())
+    rows[0]["question"] = "HOLDOUT_PRIVATE_MARKER question"
+    rows[0]["reference_answer"] = "HOLDOUT_PRIVATE_MARKER answer"
+    holdout.write_text(json.dumps(rows))
+    write_manifest(
+        config.evaluation.benchmark_manifest,
+        Path(config.evaluation.corpus_snapshot),
+        config.evaluation.development_dataset,
+        holdout,
+    )
+    output = {
+        "status": "answered",
+        "answer": "supported",
+        "citations": ["ref-1"],
+        "termination_reason": "submitted",
+        "trace": [{"name": "search", "status": "ok"}],
+        "observed_chunk_ids": ["ref-1"],
+    }
+    expected_corpus = corpus_identity(Path(config.evaluation.corpus_snapshot))
+
+    class FakeSandbox:
+        def __init__(self, *args, **kwargs):
+            self.runtime_identity = {
+                "corpus_digest": expected_corpus,
+                "image_id": "image",
+                "configuration_digest": "cfg",
+            }
+            self.gateway = type("Gateway", (), {"violations": 0, "faults": 0})()
+
+        async def aexecute(self, command, **kwargs):
+            from deepagents.backends.protocol import ExecuteResponse
+
+            return ExecuteResponse(output=json.dumps(output), exit_code=0, truncated=False)
+
+        def close(self):
+            pass
+
+    class Judge:
+        async def ainvoke(self, messages):
+            return AIMessage(content=json.dumps(dict.fromkeys(QUALITY, True)))
+
+    monkeypatch.setattr("robotics_meta_harness.evaluation.evaluator.CandidateSandbox", FakeSandbox)
+    evaluator = Evaluator(config, tmp_path / "session", archive(), Judge(), [])
+    comparison, directory = await evaluator.development_evaluation(archive(content=b"candidate"))
+    exported = json.dumps(comparison) + (directory / "report.json").read_text()
+    assert "HOLDOUT_PRIVATE_MARKER" not in exported
+    assert comparison["diagnostics"]["candidate"][0]["case_id"] == "development"
+    assert all(
+        "HOLDOUT_PRIVATE_MARKER" not in path.read_text(errors="ignore")
+        for path in directory.rglob("*")
+        if path.is_file()
+    )
+
+
+async def test_response_protocol_limits_and_citation_membership_are_shared(tmp_path):
+    corpus = fixture_corpus(tmp_path)
+    with sqlite3.connect(corpus / "catalog.sqlite3") as database:
+        database.execute("INSERT OR IGNORE INTO index_status VALUES ('unready-doc', 'indexing')")
+        database.execute("INSERT OR IGNORE INTO items VALUES ('unready-id', 'unready-doc', 'text', 'not ready')")
+
+    class Judge:
+        async def ainvoke(self, messages):
+            return AIMessage(content=json.dumps(dict.fromkeys(QUALITY, True)))
+
+    task = RetrievalQATask(corpus, Judge())
+    case = Case(
+        case_id="case",
+        question="question",
+        reference_answer="supported",
+        reference_chunk_ids=["ref-1"],
+    )
+    assert task.resolve_evidence({"citations": ["ref-1", "unready-id"]}).keys() == {"ref-1"}
+
+    citations = [f"ref-{index}" for index in range(20)]
+    payload = json.dumps({"status": "answered", "answer": "answer", "citations": citations})
+    parsed = parse_answer(payload)
+    result = {
+        "case_id": "case",
+        "group": "default",
+        "contract": False,
+        "accepted": False,
+        "task_success": False,
+        "fault": False,
+        "error_category": None,
+    }
+    await task.measure(case, payload, result)
+    assert parsed.citations == citations and result["contract"] is True
+
+    too_many = json.dumps({"status": "answered", "answer": "answer", "citations": citations + ["ref-20"]})
+    with pytest.raises(ValueError):
+        parse_answer(too_many)
+    with pytest.raises(CandidateTaskError):
+        await task.measure(case, too_many, result)
+    for bad in (
+        {"status": "mystery", "answer": "answer", "citations": ["ref-1"]},
+        {"status": "answered", "answer": "answer", "citations": ["ref-1", "ref-1"]},
+        {"status": "answered", "answer": "answer", "citations": ["   "]},
+        {"status": "answered", "answer": "answer", "citations": ["x" * 257]},
+    ):
+        encoded = json.dumps(bad)
+        with pytest.raises(ValueError):
+            parse_answer(encoded)
+        with pytest.raises(CandidateTaskError):
+            await task.measure(case, encoded, result)
+
+    forged = json.dumps({"status": "answered", "answer": "answer", "citations": ["ref-1", "forged"]})
+    forged_result = {
+        "case_id": "case",
+        "group": "default",
+        "contract": False,
+        "accepted": False,
+        "task_success": False,
+        "fault": False,
+        "error_category": None,
+    }
+    await task.measure(case, forged, forged_result)
+    assert forged_result["contract"] is True
+    assert forged_result["citation_validity"] == 0.5
+    assert forged_result["citation_quality"] is False
+    assert forged_result["accepted"] is False
+
+    valid = json.dumps({"status": "answered", "answer": "answer", "citations": ["ref-1"]})
+    valid_result = {
+        "case_id": "case",
+        "group": "default",
+        "contract": False,
+        "accepted": False,
+        "task_success": False,
+        "fault": False,
+        "error_category": None,
+    }
+    await task.measure(case, valid, valid_result)
+    assert valid_result["contract"] and valid_result["citation_validity"] == 1.0
+    assert valid_result["citation_recall"] == 1.0 and valid_result["accepted"] is True
