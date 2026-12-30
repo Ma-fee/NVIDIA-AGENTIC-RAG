@@ -34,8 +34,6 @@ functions:
     _type: retrieval_qa_agent
     llm: deepseek_chat
     tool_group: robotics_chunk_tools
-    max_tool_calls: 12
-    max_model_calls: 16
     timeout_seconds: 180
     active_snapshot_root: ${ROBOTICS_EVOLUTION_ROOT:-artifacts_out_meta}
 

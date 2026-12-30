@@ -122,34 +122,10 @@ def test_workflow_type_must_be_a_string(tmp_path, capsys, workflow_type):
     assert "workflow._type must be one of" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("agent", [None, "custom_game"])
-def test_two_agent_game_validates_nested_solver_model_and_workflow_alias(tmp_path, capsys, agent):
-    alias = agent or "qa_adversarial_game"
-    data = {
-        "llms": {"model": {"_type": "openai", "model_name": "test"}},
-        "functions": {alias: {"_type": "qa_adversarial_game", "llm": "model", "solver": {"llm": "model"}}},
-        "workflow": {"_type": "qa_adversarial_game_workflow", **({"agent": agent} if agent else {})},
-    }
-    assert _VALIDATOR.validate(str(_write_config(tmp_path, data))) == 0
-    data["functions"][alias]["solver"]["llm"] = "missing_solver"
-    assert _VALIDATOR.validate(str(_write_config(tmp_path, data))) == 1
-    assert "llm alias 'missing_solver'" in capsys.readouterr().out
-
-
-@pytest.mark.parametrize("agent", ["missing_game", [], {}])
-def test_two_agent_game_requires_declared_agent(tmp_path, capsys, agent):
-    path = _write_config(
-        tmp_path,
-        {
-            "functions": {},
-            "workflow": {
-                "_type": "qa_adversarial_game_workflow",
-                "agent": agent,
-            },
-        },
-    )
+def test_retired_game_workflow_is_rejected(tmp_path, capsys):
+    path = _write_config(tmp_path, {"functions": {}, "workflow": {"_type": "qa_adversarial_game_workflow"}})
     assert _VALIDATOR.validate(str(path)) == 1
-    assert "game workflow.agent must reference a declared function" in capsys.readouterr().out
+    assert "workflow._type must be one of" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("agent", [None, "custom_meta"])

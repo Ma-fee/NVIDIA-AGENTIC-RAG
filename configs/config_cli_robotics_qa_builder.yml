@@ -1,37 +1,33 @@
-# Local QA dataset builder. The agent can access only the structured chunk endpoints.
+# Independent author and reviewer. No Target credentials or evaluation datasets are required.
 general:
   use_uvloop: true
-  telemetry:
-    logging:
-      console:
-        _type: console
-        level: INFO
 
 llms:
-  deepseek_chat:
+  dataset_author:
     _type: openai
-    model_name: ${DEEPSEEK_MODEL:-deepseek-flash}
-    base_url: https://api.deepseek.com/v1
-    api_key: ${DEEPSEEK_API_KEY}
-    temperature: 0.2
-    max_tokens: 8192
-    max_retries: 2
-    extra_body:
-      thinking:
-        type: disabled
+    model_name: ${META_MODEL}
+    base_url: ${META_BASE_URL}
+    api_key: ${META_API_KEY}
+    use_responses_api: false
+    request_timeout: 600
+  dataset_reviewer:
+    _type: openai
+    model_name: ${JUDGE_MODEL}
+    base_url: ${JUDGE_BASE_URL}
+    api_key: ${JUDGE_API_KEY}
+    use_responses_api: false
+    request_timeout: 600
 
 functions:
   qa_builder_agent:
     _type: qa_builder_agent
-    llm: deepseek_chat
+    llm: dataset_author
+    reviewer_llm: dataset_reviewer
+    corpus_snapshot: ${META_CORPUS_SNAPSHOT}
     retrieval_url: ${ROBOTICS_RETRIEVAL_URL:-http://127.0.0.1:8765}
-    output_directory: ${ROBOTICS_QA_OUTPUT_DIR:-/home/mafee/data/robotics_library/evaluation/qa-builder-pending}
-    max_candidates: ${ROBOTICS_QA_MAX_CANDIDATES:-10}
-    recursion_limit: 1000
-    search_top_k: 8
-    timeout_seconds: 90
-    max_content_chars: 12000
-    # Optional LangGraph conversation persistence. Set this to a private SQLite path to enable it.
+    output_directory: ${ROBOTICS_QA_OUTPUT_DIR:-artifacts_out_meta/dataset-bank}
+    recursion_limit: 10000
+    # Optional private conversation storage; requires a session_id in the request.
     # checkpoint_path: ${ROBOTICS_QA_CHECKPOINT_PATH}
 
 workflow:

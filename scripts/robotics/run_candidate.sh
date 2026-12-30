@@ -23,4 +23,4 @@ if [[ -s "$lock" ]]; then
     # Source precedes cached dependencies. The base runtime supplies all other imports.
     export PYTHONPATH="$PWD/src:$PWD/services:$deps${PYTHONPATH:+:$PYTHONPATH}"
 fi
-exec python -m robotics_meta_harness.target_agent.retrieval_qa.cli --local-retrieval "$@"
+exec python -m robotics_meta_harness.target.cli --local-retrieval "$@"

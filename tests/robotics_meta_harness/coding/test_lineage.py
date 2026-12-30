@@ -5,8 +5,8 @@ import json
 
 import pytest
 
-from robotics_meta_harness.meta_harness.artifacts import BoundaryError
-from robotics_meta_harness.meta_harness.lineage import CandidateLineage
+from robotics_meta_harness.common.storage import BoundaryError
+from robotics_meta_harness.meta.lineage import CandidateLineage
 
 
 def comparison(snapshot, value, *, verdict="eligible_for_host_review", dataset="dataset"):

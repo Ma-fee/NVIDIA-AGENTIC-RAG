@@ -12,7 +12,7 @@ import socketserver
 import struct
 from http.server import BaseHTTPRequestHandler
 
-from robotics_meta_harness.meta_harness.artifacts import BoundaryError
+from robotics_meta_harness.common.storage import BoundaryError
 
 from .pool import WorkerPool
 

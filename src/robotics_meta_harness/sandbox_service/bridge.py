@@ -8,7 +8,7 @@ from pathlib import Path
 
 import httpx
 
-from robotics_meta_harness.meta_harness.artifacts import BoundaryError
+from robotics_meta_harness.common.storage import BoundaryError
 
 from .http_proxy import REQUEST_HEADERS
 from .http_proxy import ProxyHandler

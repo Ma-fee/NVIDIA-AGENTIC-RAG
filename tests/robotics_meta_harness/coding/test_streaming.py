@@ -7,9 +7,9 @@ import threading
 import httpx
 import pytest
 
-from robotics_meta_harness.meta_harness.artifacts import Journal
-from robotics_meta_harness.meta_harness.config import TargetAccess
-from robotics_meta_harness.meta_harness.gateway import Gateway
+from robotics_meta_harness.evaluation.gateway import Gateway
+from robotics_meta_harness.meta.artifacts import Journal
+from robotics_meta_harness.meta.config import TargetAccess
 from robotics_meta_harness.sandbox_service.bridge import Bridge
 
 
@@ -44,7 +44,7 @@ def test_sse_streams_through_both_hops_before_upstream_finishes(tmp_path, monkey
         kwargs.setdefault("transport", httpx.MockTransport(provider))
         return real_client(**kwargs)
 
-    monkeypatch.setattr("robotics_meta_harness.meta_harness.gateway.httpx.Client", make_client)
+    monkeypatch.setattr("robotics_meta_harness.evaluation.gateway.httpx.Client", make_client)
     access = TargetAccess(
         model="target-revision",
         base_url="https://provider.invalid/v1",

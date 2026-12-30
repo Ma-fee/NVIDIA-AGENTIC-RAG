@@ -24,11 +24,7 @@ functions:
   retrieval_qa_agent:
     _type: retrieval_qa_agent
     llm: target_model
-    max_tool_calls: null
-    max_model_calls: null
-    timeout_seconds: null
     recursion_limit: 10000
-    recover_errors: true
 
 workflow:
   _type: retrieval_qa_workflow

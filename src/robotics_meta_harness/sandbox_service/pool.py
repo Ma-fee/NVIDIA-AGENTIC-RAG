@@ -14,16 +14,16 @@ import threading
 import uuid
 from pathlib import Path
 
-from robotics_meta_harness.meta_harness.artifacts import BoundaryError
-from robotics_meta_harness.meta_harness.artifacts import digest
-from robotics_meta_harness.meta_harness.artifacts import extract_snapshot
-from robotics_meta_harness.meta_harness.artifacts import private_directory
-from robotics_meta_harness.meta_harness.artifacts import write_new
+from robotics_meta_harness.common.corpus import corpus_identity
+from robotics_meta_harness.common.corpus import corpus_path
+from robotics_meta_harness.common.storage import BoundaryError
+from robotics_meta_harness.common.storage import digest
+from robotics_meta_harness.common.storage import private_directory
+from robotics_meta_harness.common.storage import write_new
+from robotics_meta_harness.meta.artifacts import extract_snapshot
 
 from .bridge import Bridge
 from .config import PoolConfig
-from .resources import corpus_identity
-from .resources import corpus_path
 
 # CHOWN is required only by the trusted root helper to assign candidate file ownership.
 # Candidate processes run as non-root with no capabilities and cannot access Docker controls.

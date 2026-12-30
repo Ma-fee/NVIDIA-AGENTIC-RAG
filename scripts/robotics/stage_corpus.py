@@ -11,8 +11,8 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from robotics_meta_harness.sandbox_service.resources import corpus_identity
-from robotics_meta_harness.sandbox_service.resources import corpus_path
+from robotics_meta_harness.common.corpus import corpus_identity
+from robotics_meta_harness.common.corpus import corpus_path
 
 
 def stage(
@@ -49,6 +49,17 @@ def stage(
         if metadata_path.stat().st_size > 10 * 1024 * 1024:
             raise ValueError("document metadata is too large")
         metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        if isinstance(metadata, list):
+            # The library's document_index.json uses the PDF hash, not the publisher's document code.
+            # Never copy download URLs, local paths or other unreviewed fields into the sandbox.
+            projected = {}
+            for row in metadata:
+                if not isinstance(row, dict) or not isinstance(row.get("sha256"), str) or row["sha256"] in projected:
+                    raise ValueError("document index requires unique PDF hashes")
+                projected[row["sha256"]] = {
+                    key: row[key] for key in ("title", "category", "language", "pages") if key in row
+                }
+            metadata = projected
         if not isinstance(metadata, dict):
             raise ValueError("document metadata must map document IDs to metadata objects")
         with closing(sqlite3.connect((destination / "catalog.sqlite3").as_uri() + "?mode=ro", uri=True)) as db:
@@ -111,7 +122,7 @@ def main():
     parser.add_argument("--include-vectors", action="store_true")
     parser.add_argument("--wheels", type=Path)
     parser.add_argument("--objects", type=Path)
-    parser.add_argument("--documents", type=Path, help="Reviewed JSON metadata keyed by ready document ID")
+    parser.add_argument("--documents", type=Path, help="Reviewed metadata mapping or library document_index.json")
     args = parser.parse_args()
     print(
         stage(

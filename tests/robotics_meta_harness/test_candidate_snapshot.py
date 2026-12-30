@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from robotics_meta_harness.target_agent.retrieval_qa.active_version import load_active_instructions
+from robotics_meta_harness.target.version import load_active_instructions
 
 
 def select_test_promoted_version(root, instructions="Host-selected second Solver instructions."):

@@ -22,13 +22,13 @@ import pytest
 from deepagents.backends.protocol import ExecuteResponse
 from langchain_core.messages import AIMessage
 
-from robotics_meta_harness.meta_harness.artifacts import BoundaryError
-from robotics_meta_harness.meta_harness.artifacts import digest
-from robotics_meta_harness.meta_harness.artifacts import extract_snapshot
-from robotics_meta_harness.meta_harness.evaluation import QUALITY
-from robotics_meta_harness.meta_harness.evaluation import Evaluator
-from robotics_meta_harness.meta_harness.evaluation import RetrievalQATask
-from robotics_meta_harness.sandbox_service.resources import corpus_identity
+from robotics_meta_harness.common.corpus import corpus_identity
+from robotics_meta_harness.common.storage import BoundaryError
+from robotics_meta_harness.common.storage import digest
+from robotics_meta_harness.evaluation.evaluator import QUALITY
+from robotics_meta_harness.evaluation.evaluator import Evaluator
+from robotics_meta_harness.evaluation.evaluator import RetrievalQATask
+from robotics_meta_harness.meta.artifacts import extract_snapshot
 
 from .test_boundaries import settings
 
@@ -109,7 +109,7 @@ def test_catalog_connections_close_and_transactions_commit_or_roll_back(tmp_path
 def test_staging_and_evidence_close_sqlite_connections(tmp_path, corpus, monkeypatch):
     import importlib.util
 
-    from robotics_meta_harness.meta_harness.evaluation import RetrievalQATask
+    from robotics_meta_harness.evaluation.evaluator import RetrievalQATask
 
     spec = importlib.util.spec_from_file_location("stage_corpus", REPO / "scripts/robotics/stage_corpus.py")
     module = importlib.util.module_from_spec(spec)
@@ -180,6 +180,11 @@ def test_stage_reviewed_document_metadata_and_reject_symlinked_source(tmp_path, 
     document = LocalCatalog(destination / "catalog.sqlite3").document("d" * 64)
     assert document.title == "Reviewed title" and document.page_count == 42
     assert (destination / "documents.json").stat().st_mode & 0o777 == 0o444
+
+    metadata.write_text(json.dumps([{"sha256": "d" * 64, "category": "repair", "pdf_path": "private.pdf"}]))
+    indexed = tmp_path / "with-document-index"
+    module.stage(corpus, indexed, documents=metadata)
+    assert json.loads((indexed / "documents.json").read_bytes()) == {"d" * 64: {"category": "repair"}}
 
     metadata.write_text(json.dumps({"unknown": {"title": "Unrecognized"}}))
     with pytest.raises(ValueError, match="unknown document"):
@@ -264,8 +269,8 @@ def test_dense_candidate_subprocess_copies_vectors_and_calls_embedding_gateway(t
     monkeypatch.syspath_prepend(str(REPO / "services"))
     from robotics_knowledge.infrastructure.local_index import ChromaVectorIndex
 
-    from robotics_meta_harness.target_agent.retrieval_qa.cli import start_local_retrieval
-    from robotics_meta_harness.target_agent.retrieval_qa.cli import stop
+    from robotics_meta_harness.target.cli import start_local_retrieval
+    from robotics_meta_harness.target.cli import stop
 
     model = "fixture-embedding"
     vectors = ChromaVectorIndex(corpus / "chroma", model)
@@ -410,7 +415,7 @@ import os
 import sys
 from pathlib import Path
 import httpx
-from robotics_meta_harness.target_agent.retrieval_qa.cli import start_local_retrieval, stop
+from robotics_meta_harness.target.cli import start_local_retrieval, stop
 payload = json.load(sys.stdin)
 process, base_url = start_local_retrieval(
     Path(os.environ['META_CORPUS_ROOT']), Path(os.environ['META_RETRIEVAL_SCRATCH'])
@@ -498,7 +503,7 @@ async def test_candidate_retrieval_change_is_visible_to_frozen_evaluation(tmp_pa
             expected = "encoder to zero" in item["answer"] and "encoder to zero" in item["evidence"][0]["text"]
             return AIMessage(content=json.dumps(dict.fromkeys(QUALITY, expected)))
 
-    monkeypatch.setattr("robotics_meta_harness.meta_harness.evaluation.CandidateSandbox", ProcessSandbox)
+    monkeypatch.setattr("robotics_meta_harness.evaluation.evaluator.CandidateSandbox", ProcessSandbox)
     baseline = archived_target(tmp_path, "baseline-source", changed=False)
     candidate = archived_target(tmp_path, "changed-source", changed=True)
     evaluator = Evaluator(config, tmp_path / "run", baseline, Judge(), [])
@@ -594,7 +599,7 @@ async def test_actual_target_cli_uses_candidate_local_retrieval(tmp_path, corpus
         process = await asyncio.create_subprocess_exec(
             sys.executable,
             "-m",
-            "robotics_meta_harness.target_agent.retrieval_qa.cli",
+            "robotics_meta_harness.target.cli",
             "--local-retrieval",
             cwd=REPO,
             env=env,
@@ -631,7 +636,7 @@ async def test_candidate_dependency_lock_installs_same_offline_wheel_in_clean_en
     checksum = digest(wheel.read_bytes())
     for name in ("coding", "evaluation"):
         root = tmp_path / name
-        package = root / "src/robotics_meta_harness/target_agent/retrieval_qa"
+        package = root / "src/robotics_meta_harness/target"
         package.mkdir(parents=True)
         for directory in (package, *list(package.parents)[:2]):
             (directory / "__init__.py").touch()

@@ -16,9 +16,9 @@ from pathlib import Path
 
 import pytest
 
-from robotics_meta_harness.meta_harness.config import SandboxConfig
-from robotics_meta_harness.meta_harness.config import TargetAccess
-from robotics_meta_harness.meta_harness.sandbox import CandidateSandbox
+from robotics_meta_harness.meta.config import SandboxConfig
+from robotics_meta_harness.meta.config import TargetAccess
+from robotics_meta_harness.meta.sandbox import CandidateSandbox
 from robotics_meta_harness.sandbox_service.config import PoolConfig
 from robotics_meta_harness.sandbox_service.pool import WorkerPool
 from robotics_meta_harness.sandbox_service.server import create_server

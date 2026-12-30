@@ -13,9 +13,9 @@ import subprocess
 
 import pytest
 
-from robotics_meta_harness.meta_harness.artifacts import BoundaryError
-from robotics_meta_harness.meta_harness.config import SessionRequest
-from robotics_meta_harness.meta_harness.sandbox import CandidateSandbox
+from robotics_meta_harness.common.storage import BoundaryError
+from robotics_meta_harness.meta.config import SessionRequest
+from robotics_meta_harness.meta.sandbox import CandidateSandbox
 
 from .test_boundaries import archive
 
@@ -29,7 +29,7 @@ async def test_live_agent_receives_only_goal_and_improves_disposable_target(tmp_
     from nat.builder.framework_enum import LLMFrameworkEnum
     from nat.builder.workflow_builder import WorkflowBuilder
     from nat.runtime.loader import load_config
-    from robotics_meta_harness.meta_harness.runtime import CodingSession
+    from robotics_meta_harness.meta.agent import CodingSession
 
     repo = tmp_path / "target"
     repo.mkdir()

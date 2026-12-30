@@ -13,21 +13,21 @@ import httpx
 import pytest
 from langchain_core.messages import AIMessage
 
-from robotics_meta_harness.meta_harness.artifacts import BoundaryError
-from robotics_meta_harness.meta_harness.artifacts import Journal
-from robotics_meta_harness.meta_harness.artifacts import extract_snapshot
-from robotics_meta_harness.meta_harness.artifacts import git_snapshot
-from robotics_meta_harness.meta_harness.artifacts import write_new
-from robotics_meta_harness.meta_harness.bootstrap import prepare_imports
-from robotics_meta_harness.meta_harness.config import MetaHarnessConfig
-from robotics_meta_harness.meta_harness.config import SandboxConfig
-from robotics_meta_harness.meta_harness.config import SessionRequest
-from robotics_meta_harness.meta_harness.evaluation import Evaluator
-from robotics_meta_harness.meta_harness.evaluation import acceptance
-from robotics_meta_harness.meta_harness.evaluation import load_cases
-from robotics_meta_harness.meta_harness.gateway import Gateway
-from robotics_meta_harness.meta_harness.runtime import CodingSession
-from robotics_meta_harness.meta_harness.sandbox import CandidateSandbox
+from robotics_meta_harness.common.storage import BoundaryError
+from robotics_meta_harness.common.storage import write_new
+from robotics_meta_harness.evaluation.cases import load_cases
+from robotics_meta_harness.evaluation.evaluator import Evaluator
+from robotics_meta_harness.evaluation.evaluator import acceptance
+from robotics_meta_harness.evaluation.gateway import Gateway
+from robotics_meta_harness.meta.agent import CodingSession
+from robotics_meta_harness.meta.artifacts import Journal
+from robotics_meta_harness.meta.artifacts import extract_snapshot
+from robotics_meta_harness.meta.artifacts import git_snapshot
+from robotics_meta_harness.meta.bootstrap import prepare_imports
+from robotics_meta_harness.meta.config import MetaHarnessConfig
+from robotics_meta_harness.meta.config import SandboxConfig
+from robotics_meta_harness.meta.config import SessionRequest
+from robotics_meta_harness.meta.sandbox import CandidateSandbox
 
 
 def archive(name="hello.py", content=b"print('baseline')\n", *, type_=tarfile.REGTYPE):
@@ -238,7 +238,7 @@ def test_gateway_close_drains_inflight_provider_requests_and_redacts_results(tmp
         return httpx.Response(503, json={"error": "not-a-real-test-value"})
 
     monkeypatch.setattr(
-        "robotics_meta_harness.meta_harness.gateway.httpx.Client",
+        "robotics_meta_harness.evaluation.gateway.httpx.Client",
         lambda **kwargs: real_client(transport=httpx.MockTransport(provider), **kwargs),
     )
     gateway = Gateway(settings(tmp_path).target, Journal(tmp_path / "events", ["not-a-real-test-value"]))
@@ -358,7 +358,7 @@ def test_candidate_workspace_packages_resolve_with_symlinked_root_and_reject_esc
 
 
 def test_acceptance_uses_host_configured_objective_and_non_regression():
-    from robotics_meta_harness.meta_harness.config import EvaluationConfig
+    from robotics_meta_harness.meta.config import EvaluationConfig
 
     config = EvaluationConfig(
         development_dataset="dev",
@@ -438,7 +438,7 @@ async def test_evaluator_runs_frozen_code_without_reference_labels_and_preserves
                 )
             )
 
-    monkeypatch.setattr("robotics_meta_harness.meta_harness.evaluation.CandidateSandbox", FakeSandbox)
+    monkeypatch.setattr("robotics_meta_harness.evaluation.evaluator.CandidateSandbox", FakeSandbox)
     evaluator = Evaluator(config, tmp_path / "session", archive(), Judge(), ["not-a-real-test-value"])
     report, directory = await evaluator.run(archive(content=b"candidate"))
     assert report["metrics"]["faults"] == int(target_fault == "late_access_fault")

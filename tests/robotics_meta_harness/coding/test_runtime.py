@@ -15,12 +15,12 @@ from langchain_core.language_models.fake_chat_models import FakeMessagesListChat
 from langchain_core.messages import AIMessage
 from pydantic import Field
 
-from robotics_meta_harness.meta_harness.artifacts import BoundaryError
-from robotics_meta_harness.meta_harness.artifacts import digest
-from robotics_meta_harness.meta_harness.artifacts import private_directory
-from robotics_meta_harness.meta_harness.config import SessionRequest
-from robotics_meta_harness.meta_harness.runtime import CodingSession
-from robotics_meta_harness.meta_harness.sandbox import CandidateSandbox
+from robotics_meta_harness.common.storage import BoundaryError
+from robotics_meta_harness.common.storage import digest
+from robotics_meta_harness.common.storage import private_directory
+from robotics_meta_harness.meta.agent import CodingSession
+from robotics_meta_harness.meta.config import SessionRequest
+from robotics_meta_harness.meta.sandbox import CandidateSandbox
 
 from .test_boundaries import archive
 from .test_boundaries import settings
@@ -137,8 +137,8 @@ async def test_stock_graph_recovers_errors_edits_and_evaluates_same_tree_then_re
             AIMessage(content="Kept a subsequent change without evaluation."),
         ]
     )
-    monkeypatch.setattr("robotics_meta_harness.meta_harness.runtime.CandidateSandbox", FileTestSandbox)
-    monkeypatch.setattr("robotics_meta_harness.meta_harness.runtime.Evaluator", TestEvaluator)
+    monkeypatch.setattr("robotics_meta_harness.meta.agent.CandidateSandbox", FileTestSandbox)
+    monkeypatch.setattr("robotics_meta_harness.meta.agent.Evaluator", TestEvaluator)
     monkeypatch.setattr(CodingSession, "baseline", lambda self: archive())
     session = CodingSession(config, "coding-test", model, None)
     outcome = await session.run(
@@ -215,7 +215,7 @@ async def test_completed_graph_retries_failed_snapshot_without_replaying_model(t
             pass
 
     model = ScriptedModel(responses=[AIMessage(content="Finished autonomous work.")])
-    monkeypatch.setattr("robotics_meta_harness.meta_harness.runtime.CandidateSandbox", FinalizingSandbox)
+    monkeypatch.setattr("robotics_meta_harness.meta.agent.CandidateSandbox", FinalizingSandbox)
     monkeypatch.setattr(CodingSession, "baseline", lambda self: archive())
     session = CodingSession(config, "snapshot-retry", model, None)
     with pytest.raises(RuntimeError, match="snapshot resource"):
