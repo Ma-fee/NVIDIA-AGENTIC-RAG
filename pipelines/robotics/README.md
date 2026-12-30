@@ -18,8 +18,11 @@ pipelines/robotics/
   retrieval/     Read-only retrieval evaluation and index audits
 
 src/robotics_meta_harness/
-  meta_harness/  NAT Controller, specialist agents, runtime and memory
-  target_agent/  Retrieval QA agent evolved and evaluated by the Harness
+  dataset/       Independent evidence-grounded dataset authoring and publication
+  target/        Retrieval QA agent evolved and evaluated by the Harness
+  meta/          Autonomous coding agent and candidate lineage
+  evaluation/    Host-owned evaluation contracts, evaluator and gateway
+  sandbox_service/  Trusted isolated worker pool
 ```
 
 Command names identify an action and its target: `sync_library` writes corpus

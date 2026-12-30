@@ -229,7 +229,7 @@ unset ALL_PROXY all_proxy
 # Set META_MODEL/META_API_KEY, JUDGE_MODEL/JUDGE_API_KEY, TARGET_MODEL/TARGET_API_KEY/
 # TARGET_BASE_URL, META_CORPUS_SNAPSHOT, META_DEVELOPMENT_DATASET and META_HOLDOUT_DATASET privately.
 uv run --no-sync nat validate --config_file configs/config_cli_meta_harness.yml
-uv run --no-sync python -m robotics_meta_harness.meta_harness run \
+uv run --no-sync python -m robotics_meta_harness.meta run \
   --session coding-001 \
   --task 'Improve the Target Harness reliability and verify the result with experiments and development evaluation.'
 ```
@@ -293,13 +293,13 @@ Outside Meta, supply the usual model endpoint/key and actual model name:
 ```bash
 export OPENAI_BASE_URL="$TARGET_BASE_URL" OPENAI_API_KEY="$TARGET_API_KEY"
 printf '%s\n' '{"question":"Your authorized robotics question"}' | \
-  uv run --no-sync python -m robotics_meta_harness.target_agent.retrieval_qa.cli
+  uv run --no-sync python -m robotics_meta_harness.target.cli
 # Existing domain-serving workflow also remains available:
 uv run --no-sync nat serve --config_file configs/config_cli_robotics_retrieval_qa.yml --port 8000
 ```
 
 The candidate Target profile disables call/task quotas by default and enables recoverable tool/answer
-correction. Explicit bounded profiles, including the adversarial sampling workflow, remain reproducible.
+correction. Pin the candidate code and evaluation configuration to reproduce an earlier run.
 QA Builder candidate count is independent of tool/model calls; its retrieval HTTP timeout is no longer
 also its total task timeout. No production service is started automatically by this refactor.
 
@@ -334,7 +334,7 @@ in `/scratch`; the host journal is separate.
 Only the host can open holdout:
 
 ```bash
-uv run --no-sync python -m robotics_meta_harness.meta_harness holdout \
+uv run --no-sync python -m robotics_meta_harness.meta holdout \
   --session coding-001 --snapshot <snapshot_id>
 # Add --approve only after independent review; this records approval, NOT deployment.
 ```

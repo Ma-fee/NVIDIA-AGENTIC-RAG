@@ -5,6 +5,26 @@ SPDX-License-Identifier: Apache-2.0
 
 # Robotics Target and Meta Harness boundaries
 
+The [Target framework migration investigation](robotics-target-framework-migration.md) records the
+historical proposal and its initial capability checks. Target now uses a native Deep Agents graph;
+the investigation describes the pre-migration source layout rather than the current implementation.
+
+## Source layout
+
+The Python package `src/robotics_meta_harness/` separates the independent dataset builder
+(`dataset/`), candidate Target (`target/`), autonomous coding agent (`meta/`), trusted host
+measurement and credential gateway (`evaluation/`), and isolated worker service
+(`sandbox_service/`). `common/` contains shared storage, corpus identity and prompt utilities;
+`relay/` contains observability adapters. These directories describe ownership, not process
+isolation: only the host-controlled sandbox, network gateway and evaluator enforce trust boundaries.
+
+Python imports and `python -m` entry points moved with these packages. NAT workflow `_type` names
+are unchanged. `robotics_meta_harness.dataset.publish` is the host-only publication command;
+`robotics_meta_harness.target.cli` runs the candidate and `robotics_meta_harness.meta` is the
+Meta CLI. Sandbox images must be rebuilt from `deploy/sandbox/Dockerfile` to pick up the new source
+layout; never replace or mutate a running worker pool. Build wheels from a clean build directory:
+setuptools may otherwise include obsolete modules left in `build/lib` from an earlier layout.
+
 ## Meta: autonomous Coding Agent
 
 [The Coding Harness](robotics-meta-research.md) uses stock Deep Agents for native tool calling,
@@ -16,16 +36,15 @@ The Meta model, trusted Judge and Target model are independently configured.
 
 ## Target: independent domain program
 
-`target_agent/retrieval_qa/` and `target_agent/qa_builder/` retain their domain behavior, evidence
-contracts, prompts and retrieval tools. They can run without Meta. The existing evidence-sensitive
-LangGraph loop is candidate source code, **not the Meta runtime**; Meta may change it along with any
-other candidate implementation. The redundant alternate Target compiler was removed.
+`target/` implements the retrieval QA Target; `dataset/` independently authors and publishes benchmark
+candidates. Both use Deep Agents, but have separate model contexts and evidence contracts. Target's
+`build_target_agent` composition is candidate source: Meta may change it along with any other
+candidate implementation. No project-defined agent loop or redundant Target compiler remains.
 
-The Target loop accepts optional external call/time limits and a separate configurable recursion
-ceiling. The Coding Harness candidate profile leaves call/time limits unset. It enables feedback
-for recoverable tool/argument/final-answer errors. Permission denial remains terminal. Explicit
-sampling profiles may still use bounded execution for comparable trials. Structured tool objects
-are serialized without imposing a dictionary-only tool-result protocol.
+Target supports an optional invocation timeout and a separate configurable recursion ceiling.
+The Coding Harness candidate profile leaves the timeout unset. Failed tools return sanitized feedback;
+invalid final answers and citations not observed during the invocation fail validation. The default
+Target exposes only retrieval, navigation and packaged Skill tools.
 
 Packaged retrieval skills are discovered and loaded by the Target's own `load_skill` tool. The Meta
 uses stock Deep Agents skills/memory over its own candidate filesystem. Neither grants permissions.

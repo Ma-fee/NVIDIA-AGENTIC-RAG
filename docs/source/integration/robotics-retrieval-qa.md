@@ -10,28 +10,23 @@ the chat, deep research, or QA builder workflows. It takes a question string and
 answer and a per-invocation trace. Reference answers and qrels must stay outside the question and must not be supplied
 to the model. This is a baseline runner, not an evaluator, optimizer, persistent experiment store, or reviewed dataset.
 
-The only exposed tools are the configured chunk group's hybrid search, section listing, and section reader. Search
-returns ranked text/table chunks; section listing is navigation, not evidence; section reading is a direct paginated
-read without similarity ranking. The runner records only text/table IDs actually returned by search or section read
-as observed evidence. An `answered` result must cite at least one observed ID; an `insufficient_evidence` result may
-have no citations. This identity check does **not** prove a chunk supports any claim. Tool failures, invalid outputs,
-unobserved citations, timeouts, and exhausted budgets produce `status: error` with a `termination_reason` rather than
-an evidence-insufficient answer.
+NAT resolves the model and tools; Deep Agents and LangGraph own the execution loop. The default Target exposes
+hybrid search, section listing, section reading and the packaged `load_skill` tool. The Target middleware filters
+out filesystem, shell and delegation tools and rejects calls to them. The backend is virtual state, not host storage.
+Independent read-only tools in a batch may run concurrently. Section listing is navigation, not evidence.
 
-`max_tool_calls` bounds retrieval and navigation calls and is checked before execution: if a model proposes a batch
-larger than the remaining retrieval budget, the entire batch is rejected. Skill loads have a separate limit of ten per
-invocation. Calls within an accepted batch execute sequentially. `max_model_calls` counts runner-level model
-invocations, not provider HTTP retries; `timeout_seconds` bounds the overall run, subject to cancellation by dependencies.
-When tool calls are exhausted, a remaining model invocation can return a tool-free final answer. A timeout can leave a
-started tool event without a completed result. Tool client configuration bounds each returned chunk's characters, but
-not the total trace size. Provider-supplied token usage is included when available; costs are not calculated.
+Only successful search or section-read output can contribute observed text/table IDs. `answered` requires at least
+one citation; every cited ID must be observed in the current invocation. `insufficient_evidence` can omit citations.
+An ID match does not establish that the chunk supports a claim; the independent host evaluator still owns that
+assessment. Failed tools return sanitized feedback so the model can try another approach. Invalid final answers,
+unobserved citations and terminal runtime failures return `status: error`, without echoing the invalid model output.
 
-The JSON result has `status`, `question`, `answer`, `citations`, `termination_reason`, `observed_chunk_ids`,
-`model_calls`, `tool_calls`, `retrieval_calls`, `skill_calls`, `elapsed_seconds`, and `trace`. Skill calls have a separate
-limit and do not consume the retrieval-call budget. Model events record proposed tool calls, output and usage;
-tool events record the arguments and exact returned text. **The trace may contain questions, retrieved document text,
-and model output.** Treat it as sensitive, restrict access and retention, and do not commit it to Git. This workflow
-returns the trace to its caller; it does not persist it or provide redaction. No automatic candidate promotion occurs.
+The old `max_tool_calls`, `max_model_calls` and `recover_errors` fields were removed. The optional
+`timeout_seconds` bounds the invocation when configured; `recursion_limit` is a framework safeguard (default 10000).
+The result retains `status`, `question`, `answer`, `citations`, `termination_reason`, `observed_chunk_ids`,
+`model_calls`, `tool_calls`, `retrieval_calls`, `skill_calls`, `elapsed_seconds`, and `trace`. Tool trace entries
+contain only a tool name and status, not arguments, result bodies or provider exceptions. Counts are agent-level
+observations, not HTTP retry or billing totals. The question, answer and evidence IDs in the result remain sensitive.
 
 `decision_instructions` on `retrieval_qa_agent` is an optional instruction field for controlled experiments, appended
 to the fixed base prompt. The CLI profile sets `active_snapshot_root` to `ROBOTICS_EVOLUTION_ROOT` (default
@@ -54,15 +49,15 @@ loader is read-only; candidate creation, approval, promotion recording, and roll
 Record the complete config, prompt, code, tool settings, index snapshot and model revision outside the workflow when
 comparing runs. No DSPy integration is required to run this baseline.
 
-The target agent also exposes replaceable Harness component protocols for model access, prompt context, Skills, tools
-and execution, orchestration, state, feedback validation, permissions, evaluation, and observation. The packaged
-`retrieval-evidence` Skill is listed in the system context and loaded on demand through `load_skill`. The current runner
-uses bounded defaults and remains single-question. A host may inject a LangGraph checkpoint saver into
-`RetrievalQARunner` and call it with a `session_id`, which maps to LangGraph's `thread_id`. Checkpointing is disabled by
-default because graph state contains tool output and trace data; hosts must provide a reviewed, protected checkpoint
-backend before enabling it. Configure `checkpoint_path` only to a host-owned private SQLite file. When enabled, invoke
-the workflow with JSON such as `{"question":"...","session_id":"case-1"}`; calls without `session_id` are rejected.
-See the [Harness design](robotics-agent-harness.md) for the interfaces and reference articles.
+`build_target_agent` in `target/agent.py` is the candidate-owned composition point. An experiment
+can replace the prompt, tools, native middleware or graph without implementing a project-specific runtime interface.
+The `retrieval-evidence` Skill is listed in the system prompt and loaded on demand through `load_skill`.
+
+Checkpointing is off by default. Configure `checkpoint_path` only to a private, host-owned SQLite path, and pass
+`{"question":"...","session_id":"case-1"}`. The native thread namespace is separate from the retired loop. This
+continues conversation history; it is not a resume API for interrupted tool execution. Checkpoints can contain raw
+model and tool messages. Previously observed IDs must be retrieved again before they can be cited in a new turn.
+Host isolation, evaluation and promotion are independent of the Target middleware.
 
 Install the workspace and separately install the local robotics retrieval service package if needed. The local retrieval
 service must be running and `DEEPSEEK_API_KEY` must be available before a live call. Only run against data and a model
@@ -72,4 +67,4 @@ provider authorized for sharing the questions, evidence, and tool results. For a
 uv run nat run --config_file configs/config_cli_robotics_retrieval_qa.yml --input "Your question"
 ```
 
-The CLI output includes the sensitive trace. Offline unit tests use mock models and tools.
+Offline tests use scripted LangChain models with the real Deep Agents graph. These tests do not establish live provider compatibility or answer quality.
