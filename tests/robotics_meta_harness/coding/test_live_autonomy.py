@@ -16,7 +16,7 @@ import pytest
 
 from robotics_meta_harness.common.storage import BoundaryError
 from robotics_meta_harness.meta.config import SessionRequest
-from robotics_meta_harness.meta.sandbox import CandidateSandbox
+from robotics_meta_harness.runtime.sandbox import CandidateSandbox
 
 from .test_boundaries import archive
 from .test_boundaries import write_manifest

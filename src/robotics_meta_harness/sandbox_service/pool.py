@@ -16,11 +16,11 @@ from pathlib import Path
 
 from robotics_meta_harness.common.corpus import corpus_identity
 from robotics_meta_harness.common.corpus import corpus_path
+from robotics_meta_harness.common.snapshot import extract_snapshot
 from robotics_meta_harness.common.storage import BoundaryError
 from robotics_meta_harness.common.storage import digest
 from robotics_meta_harness.common.storage import private_directory
 from robotics_meta_harness.common.storage import write_new
-from robotics_meta_harness.meta.artifacts import extract_snapshot
 
 from .bridge import Bridge
 from .config import PoolConfig
@@ -383,7 +383,8 @@ class WorkerPool:
                             "command": "git init -q && git config user.name 'Meta Candidate' && "
                             "git config user.email 'candidate@invalid' && "
                             "git -c core.hooksPath=/dev/null add -A && "
-                            "git -c core.hooksPath=/dev/null commit -qm baseline",
+                            "git -c core.hooksPath=/dev/null commit --allow-empty -qm baseline && "
+                            "git tag -f baseline",
                         },
                     )
                     if response["exit_code"]:

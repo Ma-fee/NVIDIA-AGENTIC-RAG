@@ -23,12 +23,12 @@ from deepagents.backends.protocol import ExecuteResponse
 from langchain_core.messages import AIMessage
 
 from robotics_meta_harness.common.corpus import corpus_identity
+from robotics_meta_harness.common.snapshot import extract_snapshot
 from robotics_meta_harness.common.storage import BoundaryError
 from robotics_meta_harness.common.storage import digest
 from robotics_meta_harness.evaluation.evaluator import QUALITY
 from robotics_meta_harness.evaluation.evaluator import Evaluator
 from robotics_meta_harness.evaluation.evaluator import RetrievalQATask
-from robotics_meta_harness.meta.artifacts import extract_snapshot
 
 from .test_boundaries import settings
 from .test_boundaries import write_manifest
@@ -264,14 +264,11 @@ def test_dense_offline_retrieval_uses_existing_chroma_and_embedding(tmp_path, co
     assert len(requests) == 2 and all(request["model"] == model for request in requests)
 
 
-def test_dense_candidate_subprocess_copies_vectors_and_calls_embedding_gateway(tmp_path, corpus, monkeypatch):
-    import httpx
-
+def test_dense_candidate_retriever_copies_vectors_and_calls_embedding_gateway(tmp_path, corpus, monkeypatch):
     monkeypatch.syspath_prepend(str(REPO / "services"))
+    monkeypatch.syspath_prepend(str(REPO / "seeds/robotics_rag/src"))
     from robotics_knowledge.infrastructure.local_index import ChromaVectorIndex
-
-    from robotics_meta_harness.target.cli import start_local_retrieval
-    from robotics_meta_harness.target.cli import stop
+    from robotics_rag.retriever import CorpusRetriever
 
     model = "fixture-embedding"
     vectors = ChromaVectorIndex(corpus / "chroma", model)
@@ -303,24 +300,22 @@ def test_dense_candidate_subprocess_copies_vectors_and_calls_embedding_gateway(t
     provider = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
     thread = threading.Thread(target=provider.serve_forever, daemon=True)
     thread.start()
-    process = None
     try:
-        monkeypatch.setenv("OPENAI_BASE_URL", f"http://127.0.0.1:{provider.server_port}/v1")
-        monkeypatch.setenv("OPENAI_API_KEY", "fixture")
-        monkeypatch.setenv("META_EMBEDDING_MODEL", model)
-        monkeypatch.setenv("PYTHONPATH", os.pathsep.join(map(str, (REPO / "src", REPO / "services"))))
         scratch = tmp_path / "scratch"
-        process, url = start_local_retrieval(corpus, scratch)
-        with httpx.Client(trust_env=False) as client:
-            response = client.post(url + "/chunk-search", json={"query": "calibration", "ranking": "dense"})
-        assert response.status_code == 200 and response.json()["chunks"][0]["id"] == "ref-1"
+        retriever = CorpusRetriever(
+            corpus,
+            scratch_root=scratch,
+            embedding_model=model,
+            base_url=f"http://127.0.0.1:{provider.server_port}/v1",
+            api_key="fixture",  # pragma: allowlist secret
+        )
+        result = asyncio.run(retriever.search_chunks("calibration", ranking="dense", top_k=2))
+        assert result["chunks"][0]["id"] == "ref-1"
         assert (scratch / "chroma").stat().st_mode & 0o777 == 0o700
         assert (scratch / "chroma/chroma.sqlite3").stat().st_mode & 0o777 == 0o600
         assert (corpus / "chroma/chroma.sqlite3").stat().st_mode & 0o777 == 0o444
         assert len(observed) == 1 and observed[0]["model"] == model
     finally:
-        if process is not None:
-            stop(process)
         provider.shutdown()
         provider.server_close()
         thread.join()
@@ -396,37 +391,30 @@ def test_citations_can_change_id_but_not_source_text(corpus):
 
 def archived_target(tmp_path, label, changed):
     candidate = tmp_path / label
-    (candidate / "services/retrieval").mkdir(parents=True)
-    shutil.copy2(REPO / "services/retrieval/app.py", candidate / "services/retrieval/app.py")
     shutil.copytree(
-        REPO / "services/robotics_knowledge",
-        candidate / "services/robotics_knowledge",
+        REPO / "seeds/robotics_rag",
+        candidate,
         ignore=shutil.ignore_patterns("__pycache__", ".venv"),
     )
-    ranking = candidate / "services/robotics_knowledge/infrastructure/local_index.py"
-    # Introduce a concrete BM25 ranking/query change in the frozen retrieval implementation.
+    ranking = candidate / "src/robotics_rag/retriever.py"
     if not changed:
         source = ranking.read_text()
         assert "terms = list(dict.fromkeys(tokenize(query)))[:64]" in source
         ranking.write_text(source.replace("terms = list(dict.fromkeys(tokenize(query)))[:64]", "terms = ['storage']"))
     (candidate / "task.py").write_text("""
-import contextlib
+import asyncio
 import json
 import os
 import sys
 from pathlib import Path
-import httpx
-from robotics_meta_harness.target.cli import start_local_retrieval, stop
+from robotics_rag.retriever import CorpusRetriever
 payload = json.load(sys.stdin)
-process, base_url = start_local_retrieval(
-    Path(os.environ['META_CORPUS_ROOT']), Path(os.environ['META_RETRIEVAL_SCRATCH'])
+retriever = CorpusRetriever(
+    Path(os.environ['META_CORPUS_ROOT']), scratch_root=Path(os.environ['META_RETRIEVAL_SCRATCH'])
 )
-try:
-    result = httpx.post(base_url + '/chunk-search', json={'query': payload['question'], 'top_k': 1}).json()
-    chunk = result['chunks'][0]
-    print(json.dumps({'status': 'answered', 'answer': chunk['text'], 'citations': [chunk['id']], 'tool_calls': 1}))
-finally:
-    stop(process)
+result = asyncio.run(retriever.search_chunks(payload['question'], top_k=1))
+chunk = result['chunks'][0]
+print(json.dumps({'status': 'answered', 'answer': chunk['text'], 'citations': [chunk['id']], 'tool_calls': 1}))
 """)
     output = io.BytesIO()
     with tarfile.open(fileobj=output, mode="w") as archive:
@@ -485,7 +473,7 @@ async def test_candidate_retrieval_change_is_visible_to_frozen_evaluation(tmp_pa
                 "PYTHONDONTWRITEBYTECODE": "1",
                 "META_CORPUS_ROOT": str(corpus),
                 "META_RETRIEVAL_SCRATCH": str(self.root / "scratch"),
-                "PYTHONPATH": os.pathsep.join(map(str, (self.root / "services", REPO / "src"))),
+                "PYTHONPATH": str(self.root / "src"),
             }
             process = await asyncio.create_subprocess_exec(
                 sys.executable,
@@ -549,7 +537,7 @@ async def test_actual_target_cli_uses_candidate_local_retrieval(tmp_path, corpus
                         for item in value:
                             yield from names(item)
 
-                tool_name = next(name for name in names(body["tools"]) if name.endswith("search_chunks_hybrid"))
+                tool_name = next(name for name in names(body["tools"]) if name == "search_chunks")
                 message = {
                     "role": "assistant",
                     "content": None,
@@ -604,11 +592,9 @@ async def test_actual_target_cli_uses_candidate_local_retrieval(tmp_path, corpus
         env.pop("ALL_PROXY", None)
         env.pop("all_proxy", None)
         process = await asyncio.create_subprocess_exec(
-            sys.executable,
-            "-m",
-            "robotics_meta_harness.target.cli",
-            "--local-retrieval",
-            cwd=REPO,
+            "bash",
+            str(REPO / "seeds/robotics_rag/run_candidate.sh"),
+            cwd=REPO / "seeds/robotics_rag",
             env=env,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
@@ -643,11 +629,11 @@ async def test_candidate_dependency_lock_installs_same_offline_wheel_in_clean_en
     checksum = digest(wheel.read_bytes())
     for name in ("coding", "evaluation"):
         root = tmp_path / name
-        package = root / "src/robotics_meta_harness/target"
+        package = root / "src/robotics_rag"
         package.mkdir(parents=True)
-        for directory in (package, *list(package.parents)[:2]):
-            (directory / "__init__.py").touch()
+        (package / "__init__.py").touch()
         (package / "cli.py").write_text("import trial_dependency\nprint(trial_dependency.VALUE)\n")
+        shutil.copy2(REPO / "seeds/robotics_rag/run_candidate.sh", root / "run_candidate.sh")
         (root / "requirements.candidate.txt").write_text(f"trial-dependency==1.0 --hash=sha256:{checksum}\n")
         env = {
             "PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"],
@@ -657,7 +643,7 @@ async def test_candidate_dependency_lock_installs_same_offline_wheel_in_clean_en
         }
         proc = await asyncio.create_subprocess_exec(
             "bash",
-            str(REPO / "scripts/robotics/run_candidate.sh"),
+            str(root / "run_candidate.sh"),
             cwd=root,
             env=env,
             stdout=asyncio.subprocess.PIPE,

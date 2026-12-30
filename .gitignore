@@ -67,6 +67,7 @@ htmlcov/
 
 # Local datasets or compatibility link to an external data root
 /robotics_library
+/RSIHub-main
 
 # Data
 *.db

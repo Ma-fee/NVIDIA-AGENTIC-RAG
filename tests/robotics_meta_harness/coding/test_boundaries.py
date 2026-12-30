@@ -15,27 +15,28 @@ import pytest
 from langchain_core.messages import AIMessage
 
 from robotics_meta_harness.common.corpus import corpus_identity
+from robotics_meta_harness.common.fs import Journal
+from robotics_meta_harness.common.snapshot import extract_snapshot
+from robotics_meta_harness.common.snapshot import git_snapshot
 from robotics_meta_harness.common.storage import BoundaryError
 from robotics_meta_harness.common.storage import digest
 from robotics_meta_harness.common.storage import write_new
-from robotics_meta_harness.evaluation.cases import Case
-from robotics_meta_harness.evaluation.cases import load_cases
+from robotics_meta_harness.dataset.cases import Case
+from robotics_meta_harness.dataset.cases import load_cases
+from robotics_meta_harness.evaluation.diagnostics import parse_candidate_diagnostics
 from robotics_meta_harness.evaluation.evaluator import QUALITY
 from robotics_meta_harness.evaluation.evaluator import CandidateTaskError
 from robotics_meta_harness.evaluation.evaluator import Evaluator
 from robotics_meta_harness.evaluation.evaluator import RetrievalQATask
 from robotics_meta_harness.evaluation.evaluator import acceptance
-from robotics_meta_harness.evaluation.gateway import Gateway
 from robotics_meta_harness.meta.agent import CodingSession
-from robotics_meta_harness.meta.artifacts import Journal
-from robotics_meta_harness.meta.artifacts import extract_snapshot
-from robotics_meta_harness.meta.artifacts import git_snapshot
-from robotics_meta_harness.meta.bootstrap import prepare_imports
 from robotics_meta_harness.meta.config import MetaHarnessConfig
 from robotics_meta_harness.meta.config import SandboxConfig
 from robotics_meta_harness.meta.config import SessionRequest
-from robotics_meta_harness.meta.sandbox import CandidateSandbox
-from robotics_meta_harness.target.agent import parse_answer
+from robotics_meta_harness.runtime.gateway import Gateway
+from robotics_meta_harness.runtime.sandbox import CandidateSandbox
+
+SEED_SRC = Path(__file__).resolve().parents[3] / "seeds/robotics_rag/src"
 
 
 def archive(name="hello.py", content=b"print('baseline')\n", *, type_=tarfile.REGTYPE):
@@ -96,6 +97,10 @@ def write_manifest(path, corpus, development, holdout):
 
 def settings(tmp_path):
     tmp_path.mkdir(parents=True, exist_ok=True)
+    seed_dir = tmp_path / "seed"
+    seed_dir.mkdir(exist_ok=True)
+    (seed_dir / "run_candidate.sh").write_text("#!/usr/bin/env bash\npython main.py\n")
+    (seed_dir / "main.py").write_text("print('{}')\n")
     for name, split in (("development", "development"), ("holdout", "holdout")):
         (tmp_path / f"{name}.json").write_text(
             json.dumps(
@@ -118,7 +123,8 @@ def settings(tmp_path):
     )
     return MetaHarnessConfig(
         llm="meta",
-        repository=str(tmp_path),
+        seed_path=str(seed_dir),
+        prewarm_baseline=False,
         sessions_root=str(tmp_path / "sessions"),
         target={
             "model": "pinned-target-revision",
@@ -287,7 +293,7 @@ def test_gateway_close_drains_inflight_provider_requests_and_redacts_results(tmp
         return httpx.Response(503, json={"error": "not-a-real-test-value"})
 
     monkeypatch.setattr(
-        "robotics_meta_harness.evaluation.gateway.httpx.Client",
+        "robotics_meta_harness.runtime.gateway.httpx.Client",
         lambda **kwargs: real_client(transport=httpx.MockTransport(provider), **kwargs),
     )
     gateway = Gateway(settings(tmp_path).target, Journal(tmp_path / "events", ["not-a-real-test-value"]))
@@ -346,13 +352,13 @@ def test_unavailable_service_fails_closed_without_local_execution(tmp_path, monk
 def test_session_freezes_evaluation_data_and_rejects_new_business_fields(tmp_path):
     config = settings(tmp_path)
     session = CodingSession(config, "test", None, None)
-    frozen = session.freeze_evaluation()
-    metadata = json.loads((session.root / "benchmark-manifest.json").read_bytes())
+    frozen = session.freeze_benchmark()
+    metadata = json.loads((session.store.benchmark_dir / "manifest.json").read_bytes())
     assert set(metadata["approved_records"]) == {"development", "holdout"}
-    assert Path(frozen.evaluation.holdout_dataset).read_bytes() == (tmp_path / "holdout.json").read_bytes()
+    assert len(frozen.holdout) == 1 and frozen.holdout[0].case_id == "holdout"
     (tmp_path / "holdout.json").write_text("[]")
     with pytest.raises(BoundaryError, match="digest mismatch"):
-        session.freeze_evaluation()
+        session.freeze_benchmark()
     with pytest.raises(ValueError):
         config.model_validate({**config.model_dump(), "max_rounds": 2})
     with pytest.raises(ValueError):
@@ -436,44 +442,40 @@ def test_published_manifest_integrity_fails_closed_before_evaluation(tmp_path, m
         manifest_path.write_text(json.dumps(manifest))
     session = CodingSession(config, "integrity", None, None)
     with pytest.raises(BoundaryError):
-        session.freeze_evaluation()
+        session.freeze_benchmark()
 
 
 def test_resume_revalidates_frozen_datasets_and_manifest(tmp_path):
     config = settings(tmp_path)
     session = CodingSession(config, "resume-integrity", None, None)
-    frozen = session.freeze_evaluation()
-    assert json.loads((session.root / "benchmark-manifest.json").read_bytes())["approved_records"]
-    copied = Path(frozen.evaluation.development_dataset)
+    session.freeze_benchmark()
+    assert json.loads((session.store.benchmark_dir / "manifest.json").read_bytes())["approved_records"]
+    copied = session.store.benchmark_dir / "development.json"
     original = copied.read_bytes()
     rows = json.loads(original)
     rows[0]["reference_answer"] = "changed after freeze"
     copied.write_text(json.dumps(rows))
-    with pytest.raises(BoundaryError, match="dataset changed"):
-        session.freeze_evaluation()
+    with pytest.raises(BoundaryError, match="(dataset changed|digest mismatch)"):
+        session.freeze_benchmark()
     copied.write_bytes(original)
-    manifest_copy = session.root / "benchmark-manifest.json"
+    manifest_copy = session.store.benchmark_dir / "manifest.json"
     manifest_raw = manifest_copy.read_bytes()
     manifest_copy.write_bytes(manifest_raw + b" ")
     with pytest.raises(BoundaryError, match="manifest changed"):
-        session.freeze_evaluation()
+        session.freeze_benchmark()
 
 
-def test_baseline_metadata_persists_verified_manifest_digest(tmp_path, monkeypatch):
+def test_baseline_metadata_persists_verified_manifest_digest(tmp_path):
     config = settings(tmp_path)
     session = CodingSession(config, "manifest-identity", None, None)
-    session.freeze_evaluation()
-    monkeypatch.setattr(
-        "robotics_meta_harness.meta.agent.git_snapshot", lambda repository, revision: ("revision", archive())
-    )
-    session.baseline()
-    stored = json.loads((session.root / "session.json").read_bytes())
-    assert stored["benchmark_manifest_digest"] == digest((session.root / "benchmark-manifest.json").read_bytes())
+    frozen = session.freeze_benchmark()
+    session.baseline(frozen)
+    stored = json.loads((session.root / "meta.json").read_bytes())
+    assert stored["benchmark_manifest_digest"] == digest((session.store.benchmark_dir / "manifest.json").read_bytes())
+    assert stored["revision"].startswith("seed:")
 
 
 def test_candidate_diagnostics_are_bounded_and_marked_untrusted():
-    from robotics_meta_harness.evaluation.evaluator import Evaluator
-
     payload = {
         "termination_reason": "timeout" * 100,
         "observed_chunk_ids": ["private-id"] * 400,
@@ -482,43 +484,14 @@ def test_candidate_diagnostics_are_bounded_and_marked_untrusted():
         "model_calls": 4,
         "tool_calls": 5,
     }
-    diagnostics = Evaluator._candidate_diagnostics(json.dumps(payload), ("private-id",))
+    diagnostics = parse_candidate_diagnostics(json.dumps(payload), ("private-id",))
     assert "trusted" not in diagnostics
     assert len(diagnostics["trace"]) <= 64
     assert len(diagnostics["observed_chunk_ids"]) <= 64
     assert len(diagnostics["termination_reason"]) == 128
     assert diagnostics["observed_reference_recall"] == 1.0
-    assert Evaluator._candidate_diagnostics("not json", ())["protocol"] == "invalid_json"
-    assert Evaluator._candidate_diagnostics("[1]", ())["protocol"] == "invalid_object"
-
-
-def test_candidate_workspace_packages_resolve_to_candidate_sources(tmp_path):
-    project = tmp_path / "repo/sources/example"
-    (project / "src").mkdir(parents=True)
-    (project / "src/__init__.py").write_text("VALUE = 'candidate'\n")
-    (project / "pyproject.toml").write_text('[tool.setuptools.package-dir]\nexample_package = "src"\n')
-    prepare_imports(tmp_path / "repo", tmp_path / "imports")
-    assert (tmp_path / "imports/example_package").resolve() == project / "src"
-    assert "candidate" in (tmp_path / "imports/example_package/__init__.py").read_text()
-
-
-def test_candidate_workspace_packages_resolve_with_symlinked_root_and_reject_escape(tmp_path):
-    repository = tmp_path / "data/repo"
-    project = repository / "sources/example"
-    (project / "src").mkdir(parents=True)
-    (project / "pyproject.toml").write_text('[tool.setuptools.package-dir]\nexample_package = "src"\n')
-    external = tmp_path / "outside"
-    external.mkdir()
-    (project / "external").symlink_to(external, target_is_directory=True)
-    (project / "pyproject.toml").write_text(
-        '[tool.setuptools.package-dir]\nexample_package = "src"\nexternal_package = "external"\n'
-    )
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    (workspace / "repo").symlink_to(repository, target_is_directory=True)
-    prepare_imports(workspace / "repo", tmp_path / "imports")
-    assert (tmp_path / "imports/example_package").resolve() == project / "src"
-    assert not (tmp_path / "imports/external_package").exists()
+    assert parse_candidate_diagnostics("not json", ())["protocol"] == "invalid_json"
+    assert parse_candidate_diagnostics("[1]", ())["protocol"] == "invalid_object"
 
 
 def test_acceptance_uses_host_configured_objective_and_non_regression():
@@ -843,7 +816,10 @@ async def test_development_feedback_never_contains_holdout_content(tmp_path, mon
     )
 
 
-async def test_response_protocol_limits_and_citation_membership_are_shared(tmp_path):
+async def test_response_protocol_limits_and_citation_membership_are_shared(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(SEED_SRC))
+    from robotics_rag.agent import parse_answer
+
     corpus = fixture_corpus(tmp_path)
     with sqlite3.connect(corpus / "catalog.sqlite3") as database:
         database.execute("INSERT OR IGNORE INTO index_status VALUES ('unready-doc', 'indexing')")
@@ -923,3 +899,63 @@ async def test_response_protocol_limits_and_citation_membership_are_shared(tmp_p
     await task.measure(case, valid, valid_result)
     assert valid_result["contract"] and valid_result["citation_validity"] == 1.0
     assert valid_result["citation_recall"] == 1.0 and valid_result["accepted"] is True
+
+
+def test_gate_supports_rrsi_noise_cost_regularization_and_darwinx_stable_pass_protection():
+    from robotics_meta_harness.evaluation.config import EvaluationConfig
+
+    default_cfg = EvaluationConfig(development_dataset="dev", holdout_dataset="holdout", judge_llm="judge")
+    assert default_cfg.noise_band_sigma == 1.0
+    assert default_cfg.max_relative_cost_growth == 0.25
+    assert default_cfg.cost_gain_slope == 2.0
+    assert default_cfg.max_stable_pass_regressions == 0
+
+    config = EvaluationConfig(
+        development_dataset="dev",
+        holdout_dataset="holdout",
+        judge_llm="judge",
+        primary_metric="judge_accept_rate",
+        max_relative_cost_growth=0.20,
+        cost_gain_slope=1.0,
+        max_stable_pass_regressions=0,
+    )
+    base = {
+        "faults": 0,
+        "task_success_rate": 1.0,
+        "reliability": 1.0,
+        "judge_accept_rate": 0.5,
+        "input_tokens": 100,
+        "output_tokens": 100,
+    }
+    # Within noise band (delta 0.05 <= noise_band 0.08): not eligible.
+    assert (
+        acceptance(base, {**base, "judge_accept_rate": 0.55}, config, noise_band=0.08, stable_pass_regressions=0)
+        == "no_improvement"
+    )
+    # Above noise band with controlled cost (+25% tokens <= 0.20 + 1.0 * 0.10): eligible!
+    assert (
+        acceptance(
+            base,
+            {**base, "judge_accept_rate": 0.60, "input_tokens": 125, "output_tokens": 125},
+            config,
+            noise_band=0.08,
+            stable_pass_regressions=0,
+        )
+        == "eligible_for_host_review"
+    )
+    # Excessive token explosion (+200% tokens > 0.30): rejected!
+    assert (
+        acceptance(
+            base,
+            {**base, "judge_accept_rate": 0.60, "input_tokens": 300, "output_tokens": 300},
+            config,
+            noise_band=0.08,
+            stable_pass_regressions=0,
+        )
+        == "reject"
+    )
+    # Protected stable_pass regression (> 0): rejected!
+    assert (
+        acceptance(base, {**base, "judge_accept_rate": 0.70}, config, noise_band=0.0, stable_pass_regressions=1)
+        == "reject"
+    )

@@ -8,7 +8,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends bash git socat 
     && mkdir -p /data /workspace /gateway /opt/robotics-runner \
     && ln -s /data/repo /workspace/repo && ln -s /data/scratch /scratch
 COPY src/robotics_meta_harness/sandbox_service/worker.py /opt/robotics-runner/worker.py
-COPY src/robotics_meta_harness/meta/bootstrap.py /opt/robotics-runner/bootstrap.py
 LABEL robotics.sandbox.protocol="2"
 ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/usr/local/bin/python", "-I", "/opt/robotics-runner/worker.py", "idle"]
 

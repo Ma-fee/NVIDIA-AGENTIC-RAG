@@ -10,10 +10,10 @@ from pathlib import Path
 from robotics_meta_harness.common.storage import BoundaryError
 from robotics_meta_harness.common.storage import digest
 from robotics_meta_harness.common.storage import write_new
-from robotics_meta_harness.evaluation.cases import Case
-from robotics_meta_harness.evaluation.cases import check_disjoint
-from robotics_meta_harness.evaluation.cases import normalize_question
 
+from .cases import Case
+from .cases import check_disjoint
+from .cases import normalize_question
 from .corpus import Corpus
 from .corpus import Draft
 from .corpus import Review

@@ -4,19 +4,21 @@
 """Host-owned publication metadata and validation for immutable benchmarks."""
 
 import json
-import re
 from pathlib import Path
 from typing import Any
 
 from robotics_meta_harness.common.corpus import corpus_identity
 from robotics_meta_harness.common.corpus import corpus_path
-from robotics_meta_harness.common.storage import BoundaryError
-from robotics_meta_harness.common.storage import digest
+from robotics_meta_harness.common.fs import BoundaryError
+from robotics_meta_harness.common.fs import digest
+from robotics_meta_harness.common.fs import is_sha256
+from robotics_meta_harness.common.fs import read_regular_bytes
 
 MANIFEST_FILENAME = "manifest.json"
 MANIFEST_SCHEMA_VERSION = 1
 REQUIRED_SPLITS = ("development", "holdout")
-_SHA256 = re.compile(r"[0-9a-f]{64}")
+OPTIONAL_SPLITS = ("gate",)
+ALLOWED_SPLITS = (*REQUIRED_SPLITS, *OPTIONAL_SPLITS)
 
 
 def encode_manifest(manifest: dict[str, Any]) -> bytes:
@@ -33,10 +35,6 @@ def _regular(path: Path, label: str) -> Path:
     if path.is_symlink() or not path.is_file():
         raise BoundaryError(f"published benchmark is missing {label}")
     return path
-
-
-def _valid_digest(value: object) -> bool:
-    return isinstance(value, str) and _SHA256.fullmatch(value) is not None
 
 
 def _split_case_ids(data: bytes) -> set[str]:
@@ -57,14 +55,9 @@ def _split_case_ids(data: bytes) -> set[str]:
 
 
 def validate_published_benchmark(manifest_path: str | Path, *, corpus: Path) -> dict[str, Any]:
-    """Validate manifest, split hashes, approval coverage, and the actual frozen corpus.
-
-    ``approved_records`` is host publication provenance: every published case must map to a
-    approved record digest. SHA-256 digests check content integrity only; they are not digital
-    signatures and do not authenticate who approved or published a benchmark.
-    """
+    """Validate manifest, split hashes, approval coverage, and the actual frozen corpus."""
     manifest_file = _regular(Path(manifest_path).expanduser().absolute(), MANIFEST_FILENAME)
-    raw = manifest_file.read_bytes()
+    raw = read_regular_bytes(manifest_file, MANIFEST_FILENAME)
     try:
         manifest = json.loads(raw)
     except (OSError, ValueError) as exc:
@@ -72,27 +65,34 @@ def validate_published_benchmark(manifest_path: str | Path, *, corpus: Path) -> 
     if not isinstance(manifest, dict) or manifest.get("schema_version") != MANIFEST_SCHEMA_VERSION:
         raise BoundaryError("unsupported published benchmark manifest")
     digests = manifest.get("split_digests")
-    if not isinstance(digests, dict) or set(digests) != set(REQUIRED_SPLITS):
-        raise BoundaryError("published benchmark manifest must declare both splits")
-    if not all(_valid_digest(value) for value in digests.values()):
+    if (
+        not isinstance(digests, dict)
+        or not set(REQUIRED_SPLITS) <= set(digests)
+        or not set(digests) <= set(ALLOWED_SPLITS)
+    ):
+        raise BoundaryError("published benchmark manifest must declare required splits")
+    if not all(is_sha256(value) for value in digests.values()):
         raise BoundaryError("published benchmark split digest is invalid")
-    if not _valid_digest(manifest.get("corpus_digest")):
+    if not is_sha256(manifest.get("corpus_digest")):
         raise BoundaryError("published benchmark manifest has an invalid corpus digest")
     approved = manifest.get("approved_records")
     if not isinstance(approved, dict) or not approved:
         raise BoundaryError("published benchmark manifest is missing approved records")
     if not all(
-        isinstance(case_id, str) and case_id.strip() and _valid_digest(record_digest)
+        isinstance(case_id, str) and case_id.strip() and is_sha256(record_digest)
         for case_id, record_digest in approved.items()
     ):
         raise BoundaryError("published benchmark approval metadata is invalid")
     root = manifest_file.parent
     case_ids: set[str] = set()
-    for split in REQUIRED_SPLITS:
-        data = _regular(root / f"{split}.json", f"{split}.json").read_bytes()
+    for split in digests:
+        data = read_regular_bytes(_regular(root / f"{split}.json", f"{split}.json"), f"{split}.json")
         if split_digest(data) != digests[split]:
             raise BoundaryError(f"published benchmark {split} digest mismatch")
-        case_ids.update(_split_case_ids(data))
+        split_ids = _split_case_ids(data)
+        if case_ids & split_ids:
+            raise BoundaryError("published benchmark splits share case IDs")
+        case_ids.update(split_ids)
     if set(approved) != case_ids:
         raise BoundaryError("published benchmark approval metadata does not match cases")
     actual_corpus = corpus_identity(corpus_path(str(corpus)))

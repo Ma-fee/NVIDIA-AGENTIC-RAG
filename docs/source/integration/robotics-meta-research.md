@@ -9,14 +9,17 @@ Meta is a **Coding Agent over a full candidate project**, not an optimization wo
 The user supplies a goal. The agent decides what to read, change, execute, test, undo, or retain.
 Trusted evaluation, not the agent's summary, owns the acceptance decision.
 
-## Architecture
+## Architecture (7-Layer Filesystem-First Meta-Harness)
 
 ```text
-Host (trusted, never mounted in a candidate)
+Host (trusted, never mounted in a candidate container)
   NAT model integration -> Deep Agents create_deep_agent -> SQLite checkpoint
-                           | native file/execute tools
+                           | CompositeBackend:
+                           |   /            -> CandidateSandbox (writable repo + /scratch)
+                           |   /history/    -> ReadOnlyFilesystemBackend (store.index_dir)
+                           |   /experience/ -> FilesystemBackend (optional cross-session memory)
                            v
-              Persistent sandbox service (private Unix socket)
+              Persistent sandbox service (private Unix socket, Layer 1: runtime/ + sandbox_service/)
                 ├─ coding worker lease: long-lived, resumable workspace
                 └─ evaluation worker pool: reset between independent cases
                            |
@@ -24,52 +27,48 @@ Host (trusted, never mounted in a candidate)
                  Docker container (read-only rootfs, network=none)
                    /workspace/repo  full candidate, writable volume, independent Git
                    /scratch         persistent experiments, logs, tool offloads
-                           |
                    /corpus          host-staged read-only index / optional objects and wheels
                            +-> lease gateway -> host-selected model resources
 
-  evaluate_development tool -> freeze current candidate code
-                           -> independent reset/initialized evaluation worker
-                           -> candidate code on PYTHONPATH; host references stay outside
-                           -> host-owned metrics + independent no-tool judge
-                           -> private measurement summaries and version lineage
+  evaluate_snapshot / replicate_snapshot tools (Layers 2–4: dataset/, store/, evaluation/)
+                           -> freeze current candidate code into SessionStore
+                           -> independent reset/initialized evaluation worker(s)
+                           -> host-owned metrics, failure-stage attribution, statistical/cost gate
+                           -> automatically materialize read-only /history/ (frontier.json, history.json,
+                              per-candidate read-only repo/ + summary.json + diagnostics.json)
 
-  Host-only holdout CLI -> freeze session against further optimization
-                        -> baseline/candidate evaluation -> host review record
-                        -> NO serving deployment
+  Read-only observability CLI (`inspect`, Layer 5: observability/)
+                           -> lineage table, per-case/per-group frontier, offline/online dual cost ledger
+
+  Host-only holdout CLI (`holdout`, Layer 7: governance/)
+                           -> irreversibly seal session BEFORE any holdout execution
+                           -> single or batch frozen candidate holdout evaluation -> host review record
+                           -> NO serving deployment
 ```
 
-The repository's Retrieval Service, tools, evidence assembly, Target loop, domain code, model
-configuration and tests are all present in the candidate, not just selected snippets. Candidate
-scripts execute against that same filesystem. A default Target command loads its NAT configuration
-and modules from `/workspace/repo`; the host repository source is not mounted.
+Only the isolated Target Seed (`seeds/robotics_rag/` by default, or an external Target repository) is
+packaged into `/workspace/repo`—host `src/robotics_meta_harness/` framework and evaluator modules are
+never copied into candidate sandboxes. When a worker initializes `/workspace/repo`, it creates a clean
+single-commit local Git repository tagged `baseline` with no host `.git` metadata.
 
-The default evaluation entrypoint launches **the Retrieval Service from the candidate snapshot** against
-an operator-staged offline corpus. It does not route retrieval to the host service and needs neither
-PostgreSQL nor S3. A missing/mismatched corpus fails the task or invalidates review, rather than falling
-back to the host. BM25 works with the staged SQLite index; optional dense retrieval uses the staged Chroma
-index and a host-authorized embedding resource. Local metadata is reconstructed from index occurrences;
-without a separately curated metadata bundle, original document titles and image assets may be missing.
-Image bytes are only available if deliberately packaged under `objects/`. No arbitrary internet access is
-available. Offline wheels can be supplied separately as described below.
+The default evaluation entrypoint (`bash run_candidate.sh`) runs the candidate's **in-process
+`CorpusRetriever` and `RAGAgent`** directly against the operator-staged offline `/corpus` without
+spawning per-case HTTP servers, PostgreSQL, or S3. A missing/mismatched corpus fails the task or
+invalidates review rather than falling back to the host. BM25 runs directly against the immutable SQLite
+catalog; optional dense/hybrid retrieval copies staged Chroma vectors to `/scratch` and calls the
+host-authorized embedding alias. Image bytes are only available if deliberately packaged under
+`objects/`. No arbitrary internet access is available. Offline wheels can be supplied separately under
+`/corpus/wheels/`.
 
-The Meta runtime never imports candidate modules into its own Python process. The existing
-Retrieval QA/QA Builder domain loop remains Target code and is independently runnable and evolvable.
-The unused alternate Target DeepAgents compiler and the hand-written filesystem adapter were deleted.
-This is not two competing Meta runtimes: Deep Agents alone owns the Meta agent loop.
+The Meta runtime never imports candidate modules into its own Python process. Deep Agents alone owns the
+Meta coding loop.
 
 ### Removed mechanisms
 
-- Diagnose/Research/Plan/Build specialists and delegated invocation schemas.
-- Failure classification and prescribed layer selection as optimization policy.
-- Business Budget Manager, stage budgets, fixed optimization rounds, per-layer gates,
-  mandatory proposals/research tickets and intermediate structured artifacts.
-- RSI L1–L4 string workspaces and in-process instruction-only candidate evaluation.
-- Legacy release/experiment/capability wrappers and the separate RSI NAT entrypoint/config.
-
-Historical serving instruction snapshots still have a read-only integrity loader. This preserves
-existing explicitly approved serving versions without keeping their old optimizer/publication code.
-Historical experiment artifacts are not rewritten and are not acceptance evidence for this architecture.
+- Monorepo self-archiving into candidate sandboxes and `bootstrap.py` dynamic package-symlink shims.
+- Per-case `uvicorn` Retrieval Service subprocess cold-starts and candidate-side NAT YAML/DeepAgents wrapping.
+- Diagnose/Research/Plan/Build specialists, Business Budget Manager, fixed optimization rounds, and RSI L1–L4 string workspaces.
+- Legacy `<EVOLVE>` placeholder slots, `target/version.py` instruction-only promotion loaders, and separate RSI entrypoints.
 
 ## Reused frameworks
 
@@ -261,13 +260,17 @@ There is no Meta tool-call, model-call, evaluation-count or optimization-round q
 is the configurable graph safety ceiling, not a requested iteration count. Native reasoning parameters
 are passed through. The private Journal records event categories and counts, not questions, answers,
 retrieved content, tool arguments or provider exception text. `/experience/` is an independent writable
-Deep Agents filesystem for the optimizer's own notes and skills across sessions, not a trusted record and
-not mounted in Target workers. `read_experiment_history` exposes development metrics and snapshot lineage,
-never holdout results.
+Deep Agents filesystem for the optimizer's own notes and skills across sessions (toggleable via
+`enable_experience: false` for A/B transfer controls), not a trusted record and not mounted in Target
+workers. `/history/` is a read-only virtual filesystem materialized by `SessionStore` exposing
+`frontier.json` (global best, A/A noise calibration, per-group and per-case leaders), `history.json`,
+`cross_session.json`, `baseline/`, and `candidates/<short_id>/{repo/,summary.json,diagnostics.json}`
+directly to native `ls`, `glob`, `grep` and `read_file` tools—eliminating pagination RPCs and `/scratch/`
+file-upload glue while never exposing holdout results, private questions, or reference answers.
 
-Each new development comparison is also stored as an immutable private record under the session's
-`lineage/development/`. The final return value includes `delivery` and `delivery_manifest`, pointing to
-`lineage/deliveries/<run_id>.json`. This separates the final snapshot from the exact snapshots measured
+Each new development comparison is stored as an immutable private record under the session's
+`records/evaluations/`. The final return value includes `delivery` and `delivery_manifest`, pointing to
+`records/deliveries/<run_id>.json`. This separates the final snapshot from the exact snapshots measured
 in development and from the best candidate eligible for host review in this session. The best-candidate
 record states its metric, experiment and selection scope; it is not a holdout result or a release approval.
 A final snapshot modified after evaluation is explicitly `not_evaluated`, even if an earlier snapshot
@@ -294,16 +297,15 @@ claims are never used to change trusted scores. Raw traces remain in the private
 existing exported artifact path. Holdout feedback is host-only and is never included in Meta-accessible
 development reports or history.
 
-The Meta can request fresh fixed-snapshot Development replications with `replicate_development` (optionally
+The Meta can request fresh fixed-snapshot Development replications with `replicate_snapshot` (optionally
 selecting a saved `snapshot_id`). The default `evaluation.replication_count` is three and is configurable;
 each round executes baseline and candidate again without reusing cached scores. The persisted replication
-record keeps every round score, mean, sample standard deviation, per-case outcomes, baseline A/A
-classification (`stable_pass`, `stable_fail`, `fluctuating` or `incomplete`), fluctuation counts and failed
-or incomplete attempts. Search `historical_best_candidate` remains best-observed single-run evidence only;
-`validated_replication` is separate and requires a complete context-matching replication. Unreplicated
-single-run highs are not validated gains, and holdout remains host-only after candidate selection.
-An observation-copy failure no longer discards trusted results or counts as a safety violation: results
-remain durable on the host, and feedback reports `observation_export_status: failed` with no exported path.
+record keeps every round score, mean, sample standard deviation, calibrated RRSI `noise_band`, `stable_pass_ids`,
+`stable_pass_regressions`, per-case outcomes, baseline A/A classification (`stable_pass`, `stable_fail`,
+`fluctuating` or `incomplete`), fluctuation counts and failed or incomplete attempts. Search
+`historical_best_candidate` remains best-observed single-run evidence only; `validated_replication` is
+separate and requires a complete context-matching replication. Unreplicated single-run highs are not validated
+gains, and holdout remains host-only after candidate selection.
 
 ### OpenAI-compatible relay APIs
 
@@ -316,22 +318,19 @@ relay actually supports and must be validated against it. Provider-reported mode
 not independent attestations of the relay's underlying model. Keep the Target upstream key in the host
 Gateway; the candidate receives only a local gateway placeholder.
 
-### Standalone Target
+### Standalone Target Seed
 
-Outside Meta, supply the usual model endpoint/key and actual model name:
+Outside Meta, run the standalone seed directly against a frozen corpus snapshot and model endpoint:
 
 ```bash
-export OPENAI_BASE_URL="$TARGET_BASE_URL" OPENAI_API_KEY="$TARGET_API_KEY"
-printf '%s\n' '{"question":"Your authorized robotics question"}' | \
-  uv run --no-sync python -m robotics_meta_harness.target.cli
-# Existing domain-serving workflow also remains available:
-uv run --no-sync nat serve --config_file configs/config_cli_robotics_retrieval_qa.yml --port 8000
+cd seeds/robotics_rag
+export META_CORPUS_ROOT="$META_CORPUS_SNAPSHOT"
+export OPENAI_BASE_URL="$TARGET_BASE_URL" OPENAI_API_KEY="$TARGET_API_KEY" TARGET_MODEL="$TARGET_MODEL"
+PYTHONPATH=src python -m robotics_rag.smoke
+printf '%s\n' '{"question":"Your authorized robotics question"}' | bash run_candidate.sh
 ```
 
-The candidate Target profile disables call/task quotas by default and enables recoverable tool/answer
-correction. Pin the candidate code and evaluation configuration to reproduce an earlier run.
-QA Builder candidate count is independent of tool/model calls; its retrieval HTTP timeout is no longer
-also its total task timeout. No production service is started automatically by this refactor.
+Pin the candidate snapshot digest and evaluation configuration to reproduce an earlier run. No production service is started automatically.
 
 ## Evaluation and host review
 
@@ -365,11 +364,21 @@ Development reports contain metrics, identities and bounded diagnostics, not que
 body or provider exception. Host records are private 0600 files in 0700 directories. Candidate-owned experimental logs live
 in `/scratch`; the host journal is separate.
 
-Only the host can open holdout:
+Inspect read-only lineage, per-case frontier, and dual (offline search vs. online inference) cost ledger:
+
+```bash
+uv run --no-sync python -m robotics_meta_harness.meta inspect \
+  --session coding-001 --format markdown
+```
+
+Only the host can open holdout (single snapshot or multi-candidate batch sealed review):
 
 ```bash
 uv run --no-sync python -m robotics_meta_harness.meta holdout \
   --session coding-001 --snapshot <snapshot_id>
+# Or joint batch holdout across multiple frozen candidates:
+uv run --no-sync python -m robotics_meta_harness.meta holdout \
+  --session coding-001 --snapshots <snapshot_a> <snapshot_b>
 # Add --approve only after independent review; this records approval, NOT deployment.
 ```
 

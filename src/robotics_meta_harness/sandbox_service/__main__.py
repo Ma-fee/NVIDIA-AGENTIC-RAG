@@ -12,7 +12,7 @@ from pathlib import Path
 import yaml
 
 from robotics_meta_harness.common.storage import BoundaryError
-from robotics_meta_harness.meta.sandbox import ServiceClient
+from robotics_meta_harness.runtime.sandbox import ServiceClient
 
 from .config import PoolConfig
 from .config import default_socket

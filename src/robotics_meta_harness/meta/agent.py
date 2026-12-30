@@ -1,240 +1,128 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Deep Agents owns the agent loop; this host owns code and evaluation boundaries."""
+"""Thin Deep Agents Meta-Harness shell with Genesis baseline prewarm, /history/, and 3 atomic host tools."""
 
 import asyncio
-import fcntl
 import json
 import os
 import time
 import uuid
-from itertools import islice
 from pathlib import Path
 from typing import Any
 
 from deepagents import create_deep_agent
 from deepagents.backends import CompositeBackend
-from deepagents.backends import FilesystemBackend
-from langchain.agents.middleware import AgentMiddleware
-from langchain_core.callbacks import BaseCallbackHandler
-from langchain_core.messages import ToolMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
-from robotics_meta_harness.common.storage import BoundaryError
-from robotics_meta_harness.common.storage import digest
-from robotics_meta_harness.common.storage import private_directory
-from robotics_meta_harness.common.storage import write_new
-from robotics_meta_harness.dataset.manifest import validate_published_benchmark
+from robotics_meta_harness.common.fs import BoundaryError
+from robotics_meta_harness.common.fs import digest
+from robotics_meta_harness.common.fs import read_regular_json
+from robotics_meta_harness.common.fs import write_immutable_json
+from robotics_meta_harness.common.fs import write_new
+from robotics_meta_harness.dataset.benchmark import FrozenBenchmark
 from robotics_meta_harness.evaluation.evaluator import Evaluator
+from robotics_meta_harness.experience import mount_experience
+from robotics_meta_harness.observability.callbacks import RecoverTools
+from robotics_meta_harness.observability.callbacks import TraceCallback
+from robotics_meta_harness.runtime.sandbox import CandidateSandbox
+from robotics_meta_harness.runtime.sandbox import acquire_sandbox
+from robotics_meta_harness.store.session import SessionStore
 
-from .artifacts import Journal
-from .artifacts import git_snapshot
 from .config import MetaHarnessConfig
 from .config import SessionRequest
-from .lineage import CandidateLineage
-from .sandbox import CandidateSandbox
-from .sandbox import acquire_sandbox
-
-
-class RecoverTools(AgentMiddleware):
-    """Ordinary tool failures are observations, not a business-level terminal state."""
-
-    def __init__(self, journal: Journal):
-        self.journal = journal
-
-    async def awrap_tool_call(self, request, handler):
-        try:
-            return await handler(request)
-        except BoundaryError:
-            raise
-        except Exception:  # noqa: BLE001 - tool exceptions can contain secrets and provider details
-            self.journal.append("tool.recoverable_error")
-            return ToolMessage(
-                content="Tool failed. Check its arguments or choose another tool.",
-                tool_call_id=request.tool_call["id"],
-                status="error",
-            )
-
-
-class TraceCallback(BaseCallbackHandler):
-    """Record resource use without persisting messages, command arguments, or provider errors."""
-
-    def __init__(self, journal: Journal):
-        self.journal = journal
-        self.model_calls = 0
-        self.tool_calls = 0
-        self.tokens: dict[str, int] = {}
-
-    def on_chat_model_start(self, serialized, messages, **kwargs):
-        self.model_calls += 1
-        self.journal.append("model.request")
-
-    def on_llm_end(self, response, **kwargs):
-        for batch in response.generations:
-            for generation in batch:
-                message = getattr(generation, "message", None)
-                if message is not None:
-                    self.journal.append("model.response")
-                    for key, value in (getattr(message, "usage_metadata", None) or {}).items():
-                        if isinstance(value, int):
-                            self.tokens[key] = self.tokens.get(key, 0) + value
-
-    def on_tool_start(self, serialized, input_str, **kwargs):
-        self.tool_calls += 1
-        self.journal.append("tool.request")
-
-    def on_tool_end(self, output, **kwargs):
-        self.journal.append("tool.response")
-
-    def on_llm_error(self, error, **kwargs):
-        self.journal.append("model.error")
-
-    def on_tool_error(self, error, **kwargs):
-        self.journal.append("tool.error")
 
 
 def configuration_digest(config: MetaHarnessConfig) -> str:
-    # Secret values are neither persisted nor included in the fingerprint.
     data = config.model_dump(mode="json")
     return digest(json.dumps(data, sort_keys=True).encode())
 
 
+def _collect_secrets(config: MetaHarnessConfig) -> list[str]:
+    secrets = [
+        value
+        for key, value in os.environ.items()
+        if any(token in key.upper() for token in ("API_KEY", "TOKEN", "PASSWORD", "SECRET"))
+    ]
+    for resource in (config.target, *config.target.model_resources.values()):
+        if resource.api_key:
+            secrets.append(resource.api_key.get_secret_value())
+    return secrets
+
+
 class CodingSession:
+    """Thin Meta-Harness session binding Deep Agents to an isolated Target seed, /history/, and /experience/."""
+
     def __init__(self, config: MetaHarnessConfig, session_id: str, model: Any, judge: Any):
         SessionRequest(session_id=session_id, task="Initialize session")
         self.config, self.model, self.judge = config, model, judge
-        self.sessions = private_directory(Path(config.sessions_root))
-        self.root = private_directory(self.sessions / session_id)
         self.session_id = session_id
-        self.secrets = [
-            v for k, v in os.environ.items() if any(s in k.upper() for s in ("API_KEY", "TOKEN", "PASSWORD", "SECRET"))
-        ]
-        for resource in (config.target, *config.target.model_resources.values()):
-            if resource.api_key:
-                self.secrets.append(resource.api_key.get_secret_value())
-        self.journal = Journal(self.root / "observations.jsonl", self.secrets)
-        self.history = Journal(self.sessions / "experiments.jsonl", self.secrets)
-        self.lineage = CandidateLineage(
-            self.root, primary_metric=config.evaluation.primary_metric, direction=config.evaluation.direction
+        self.secrets = _collect_secrets(config)
+        self.store = SessionStore(
+            config.sessions_root,
+            session_id,
+            primary_metric=config.evaluation.primary_metric,
+            direction=config.evaluation.direction,
+            max_snapshot_bytes=config.sandbox.max_snapshot_bytes,
+            secrets=self.secrets,
+        )
+        self.root = self.store.root
+        self.journal = self.store.journal
+
+    def freeze_benchmark(self) -> FrozenBenchmark:
+        eval_cfg = self.config.evaluation
+        return self.store.freeze_benchmark(
+            corpus_snapshot=eval_cfg.corpus_snapshot,
+            benchmark_manifest=eval_cfg.benchmark_manifest,
+            development_dataset=eval_cfg.development_dataset,
+            holdout_dataset=eval_cfg.holdout_dataset,
+            gate_dataset=eval_cfg.gate_dataset,
         )
 
-    def save_snapshot(self, snapshot: bytes) -> str:
-        identity = digest(snapshot)
-        path = private_directory(self.root / "snapshots") / f"{identity}.tar"
-        if path.is_symlink():
-            raise BoundaryError("candidate snapshot cannot be a symlink")
-        if path.exists():
-            if digest(path.read_bytes()) != identity:
-                raise BoundaryError("saved candidate snapshot identity mismatch")
-        else:
-            write_new(path, snapshot)
-        return identity
-
-    def baseline(self) -> bytes:
-        manifest = self.root / "session.json"
-        benchmark = self.root / "benchmark-manifest.json"
-        if benchmark.is_symlink() or not benchmark.is_file():
-            raise BoundaryError("evaluation manifest must be frozen before baseline")
-        benchmark_digest = digest(benchmark.read_bytes())
-        fingerprint = configuration_digest(self.config)
-        if manifest.exists():
-            if manifest.is_symlink() or (self.root / "baseline.tar").is_symlink():
-                raise BoundaryError("session metadata cannot be a symlink")
-            stored = json.loads(manifest.read_text())
-            data = (self.root / "baseline.tar").read_bytes()
-            if (
-                stored.get("configuration_digest") != fingerprint
-                or stored.get("baseline_digest") != digest(data)
-                or stored.get("benchmark_manifest_digest") != benchmark_digest
-            ):
-                raise BoundaryError("session configuration or baseline changed; create a new session")
-            return data
-        revision, data = git_snapshot(Path(self.config.repository).expanduser(), self.config.baseline_ref)
-        write_new(self.root / "baseline.tar", data)
-        write_new(
-            manifest,
-            json.dumps(
-                {
-                    "revision": revision,
-                    "baseline_digest": digest(data),
-                    "configuration_digest": fingerprint,
-                    "benchmark_manifest_digest": benchmark_digest,
-                },
-                indent=2,
-            ).encode(),
+    def baseline(self, benchmark: FrozenBenchmark | None = None) -> bytes:
+        frozen = benchmark if benchmark is not None else self.freeze_benchmark()
+        seed_path = Path(self.config.seed_path) if self.config.seed_path else None
+        repository = Path(self.config.repository) if self.config.repository and seed_path is None else None
+        return self.store.freeze_baseline(
+            seed_path=seed_path,
+            repository=repository,
+            baseline_ref=self.config.baseline_ref,
+            configuration_digest=configuration_digest(self.config),
+            benchmark_manifest_digest=frozen.manifest_digest,
         )
-        return data
 
     async def run(self, request: SessionRequest) -> dict[str, Any]:
         if request.session_id != self.session_id:
             raise BoundaryError("request session ID does not match this session")
-        lock_fd = os.open(self.root / "session.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(lock_fd, "rb+") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as exc:
-                raise BoundaryError("session is already running") from exc
+        with self.store.lock():
             return await self._run(request)
 
-    def freeze_evaluation(self) -> MetaHarnessConfig:
-        """Freeze and validate the host-published benchmark before any candidate runs."""
-        evaluation = self.config.evaluation
-        if not evaluation.corpus_snapshot:
-            raise BoundaryError("formal evaluation requires an immutable corpus snapshot")
-        if not evaluation.benchmark_manifest:
-            raise BoundaryError("formal evaluation requires a published benchmark manifest")
-        source_manifest = Path(evaluation.benchmark_manifest).expanduser().absolute()
-        corpus = Path(evaluation.corpus_snapshot).expanduser()
-        published = validate_published_benchmark(source_manifest, corpus=corpus)
-        manifest_destination = self.root / "benchmark-manifest.json"
-        manifest_raw = source_manifest.read_bytes()
-        if digest(manifest_raw) != published["manifest_digest"]:
-            raise BoundaryError("benchmark manifest changed during validation")
-        if manifest_destination.is_symlink():
-            raise BoundaryError("session benchmark manifest cannot be a symlink")
-        if manifest_destination.exists():
-            if manifest_destination.read_bytes() != manifest_raw:
-                raise BoundaryError("benchmark manifest changed; create a new session")
-        else:
-            write_new(manifest_destination, manifest_raw)
-        for name, source in (("development", evaluation.development_dataset), ("holdout", evaluation.holdout_dataset)):
-            destination = self.root / f"{name}.json"
-            raw = Path(source).expanduser().read_bytes()
-            if destination.is_symlink():
-                raise BoundaryError("session dataset cannot be a symlink")
-            if destination.exists():
-                if destination.read_bytes() != raw:
-                    raise BoundaryError("evaluation dataset changed; create a new session")
-            else:
-                write_new(destination, raw)
-        frozen = self.config.model_copy(
-            update={
-                "evaluation": evaluation.model_copy(
-                    update={
-                        "development_dataset": str(self.root / "development.json"),
-                        "holdout_dataset": str(self.root / "holdout.json"),
-                        "benchmark_manifest": str(manifest_destination),
-                    }
-                )
-            }
-        )
-        published = validate_published_benchmark(manifest_destination, corpus=corpus)
-        if published["manifest_digest"] != digest(manifest_destination.read_bytes()):
-            raise BoundaryError("frozen benchmark manifest changed during copying")
-        if published["split_digests"]["development"] != digest((self.root / "development.json").read_bytes()):
-            raise BoundaryError("development dataset does not match published benchmark")
-        if published["split_digests"]["holdout"] != digest((self.root / "holdout.json").read_bytes()):
-            raise BoundaryError("holdout dataset does not match published benchmark")
-        return frozen
+    async def _maybe_prewarm_baseline(self, evaluator: Evaluator, baseline_bytes: bytes) -> None:
+        """Genesis (gen-0): populate /history/baseline/ and /history/frontier.json before Turn 1."""
+        if not self.config.prewarm_baseline:
+            return
+        if (self.store.index_dir / "baseline/summary.json").is_file():
+            return
+        baseline_report, _ = await evaluator.run(baseline_bytes)
+        evaluator.baseline_development = baseline_report
+        self.store.record_baseline_report(baseline_report)
+        self.journal.append("baseline.prewarmed", baseline_digest=digest(baseline_bytes))
 
     async def _run(self, request: SessionRequest) -> dict[str, Any]:
-        if (self.root / "sealed.json").exists():
-            raise BoundaryError("holdout has been opened; this optimization session is permanently sealed")
-        frozen_evaluation = self.freeze_evaluation()
-        baseline = self.baseline()
-        evaluator = await asyncio.to_thread(Evaluator, frozen_evaluation, self.root, baseline, self.judge, self.secrets)
+        self.store.ensure_unsealed()
+        benchmark = self.freeze_benchmark()
+        baseline_bytes = self.baseline(benchmark)
+        baseline_id = digest(baseline_bytes)
+        evaluator = await asyncio.to_thread(
+            Evaluator,
+            self.config,
+            self.root,
+            baseline_bytes,
+            self.judge,
+            self.secrets,
+            benchmark=benchmark,
+        )
         sandbox = None
         start = time.monotonic()
         trace = TraceCallback(self.journal)
@@ -243,125 +131,129 @@ class CodingSession:
             sandbox = await acquire_sandbox(
                 CandidateSandbox,
                 self.root / "candidate",
-                baseline,
+                baseline_bytes,
                 self.config.sandbox,
                 target=self.config.target,
                 journal=self.journal,
                 resume=(self.root / "candidate/service-lease.json").exists(),
             )
+            await self._maybe_prewarm_baseline(evaluator, baseline_bytes)
 
             @tool
-            async def evaluate_development() -> str:
-                """Evaluate a frozen snapshot of the current candidate against the host's development baseline.
-
-                No iteration limit. Measurement summaries are copied to /scratch/evaluations/.
-                This does not run holdout, approve or publish anything.
-                """
+            async def evaluate_snapshot(note: str = "") -> str:
+                """Freeze and evaluate the current candidate on Development, updating /history/."""
                 snapshot = await asyncio.to_thread(sandbox.snapshot)
-                snapshot_id = await asyncio.to_thread(self.save_snapshot, snapshot)
-                comparison, directory = await evaluator.development_evaluation(snapshot)
+                snapshot_id = await asyncio.to_thread(self.store.save_snapshot, snapshot)
+                noise_band, stable_ids = self.store.latest_calibration()
+                comparison, directory = await evaluator.development_evaluation(
+                    snapshot, noise_band=noise_band, stable_pass_ids=stable_ids
+                )
                 if comparison["snapshot_digest"] != snapshot_id:
                     raise BoundaryError("trusted evaluation snapshot identity mismatch")
-                files = []
-                for path in (directory / "report.json", directory / "comparison.json"):
-                    if path.is_file() and not path.is_symlink():
-                        files.append(
-                            (f"/scratch/evaluations/{directory.name}/{path.relative_to(directory)}", path.read_bytes())
-                        )
-                self.lineage.record(
+                if evaluator.baseline_development is not None:
+                    self.store.record_baseline_report(evaluator.baseline_development)
+                report_path = directory / "report.json"
+                report = read_regular_json(report_path, "evaluation report") if report_path.is_file() else None
+                paths = self.store.record_evaluation(
                     directory.name,
-                    {"baseline_digest": digest(baseline), "evaluation_context": evaluator.environment, **comparison},
+                    {"baseline_digest": baseline_id, "evaluation_context": evaluator.environment, **comparison},
+                    report=report,
+                    snapshot_bytes=snapshot,
+                    note=note,
                 )
-                self.journal.append("development.evaluated", experiment_id=directory.name, snapshot_digest=snapshot_id)
-                self.history.append(
-                    "development.evaluated",
-                    session_id=self.session_id,
-                    experiment_id=directory.name,
-                    baseline_digest=digest(baseline),
-                    **comparison,
-                )
-                # Observation transfer is not a safety violation; persist results before attempting it.
-                transfers = await asyncio.to_thread(sandbox.upload_files, files)
-                exported = len(transfers) == len(files) and all(not item.error for item in transfers)
                 return json.dumps(
                     {
-                        **comparison,
                         "experiment_id": directory.name,
-                        "artifacts": f"/scratch/evaluations/{directory.name}" if exported else None,
-                        "observation_export_status": "complete" if exported else "failed",
+                        "snapshot_digest": snapshot_id,
+                        "short_id": snapshot_id[:12],
+                        "verdict": comparison.get("verdict"),
+                        "baseline": comparison.get("baseline"),
+                        "candidate": comparison.get("candidate"),
+                        "case_outcomes": comparison.get("case_outcomes"),
+                        "noise_band": comparison.get("noise_band", 0.0),
+                        "history_paths": {
+                            **paths,
+                            "frontier": "/history/frontier.json",
+                            "history": "/history/history.json",
+                        },
                     }
                 )
 
             @tool
-            async def replicate_development(snapshot_id: str | None = None) -> str:
-                """Independently re-evaluate the current or selected saved snapshot on Development.
-
-                Default repetitions come from the host configuration (three). Every invocation starts
-                fresh host evaluation runs; cached single-run scores are not reused. This never opens
-                Holdout and records failures as well as low scores in the private lineage.
-                """
+            async def replicate_snapshot(snapshot_id: str | None = None) -> str:
+                """Run fresh multi-round Development replications on current workspace or a saved snapshot/short_id."""
                 if snapshot_id is None:
                     snapshot = await asyncio.to_thread(sandbox.snapshot)
+                    await asyncio.to_thread(self.store.save_snapshot, snapshot)
                 else:
-                    if len(snapshot_id) != 64 or any(c not in "0123456789abcdef" for c in snapshot_id):
-                        raise BoundaryError("snapshot ID is invalid")
-                    path = self.root / "snapshots" / f"{snapshot_id}.tar"
-                    if path.is_symlink() or not path.is_file():
-                        raise BoundaryError("selected snapshot is unavailable")
-                    snapshot = path.read_bytes()
-                    if digest(snapshot) != snapshot_id:
-                        raise BoundaryError("selected snapshot hash mismatch")
-                await asyncio.to_thread(self.save_snapshot, snapshot)
+                    _, snapshot = await asyncio.to_thread(self.store.resolve_snapshot, snapshot_id)
                 replication = await evaluator.replicate_development(snapshot)
-                self.lineage.record_replication(replication)
-                self.history.append(
-                    "development.replicated",
-                    session_id=self.session_id,
-                    **replication,
+                self.store.record_replication(replication, snapshot_bytes=snapshot)
+                return json.dumps(
+                    {
+                        key: replication.get(key)
+                        for key in (
+                            "replication_id",
+                            "snapshot_digest",
+                            "complete",
+                            "replication_count",
+                            "completed_count",
+                            "failed_count",
+                            "scores",
+                            "mean",
+                            "standard_deviation",
+                            "mean_delta",
+                            "noise_band",
+                            "stable_pass_regressions",
+                            "verdict",
+                            "classification_counts",
+                            "fluctuation_count",
+                        )
+                    }
                 )
-                self.journal.append(
-                    "development.replicated",
-                    replication_id=replication["replication_id"],
-                    snapshot_digest=replication["snapshot_digest"],
-                    complete=replication["complete"],
-                )
-                return json.dumps(replication)
 
             @tool
-            async def read_experiment_history(offset: int = 0, limit: int = 20) -> str:
-                """Read prior development comparisons and snapshot lineage across sessions, never holdout."""
-                if offset < 0 or not 1 <= limit <= 100:
-                    return "Error: offset must be nonnegative and limit must be between 1 and 100"
-                records = []
-                if self.history.path.is_symlink():
-                    raise BoundaryError("experiment history cannot be a symlink")
-                if self.history.path.exists():
-                    with self.history.path.open() as history:
-                        for line in islice(history, offset, offset + limit):
-                            # A concurrent append might not have completed the last record.
-                            if line.endswith("\n"):
-                                records.append(json.loads(line))
-                return json.dumps({"records": records, "next_offset": offset + len(records)})
+            async def checkout_snapshot(snapshot_id: str, mode: str = "scratch") -> str:
+                """Stage a saved snapshot ('baseline', SHA-256, or short_id) into /scratch or /workspace/repo."""
+                resolved_id, snapshot = await asyncio.to_thread(self.store.resolve_snapshot, snapshot_id)
+                short = "baseline" if snapshot_id.strip() == "baseline" else resolved_id[:12]
+                destination = await asyncio.to_thread(sandbox.stage_snapshot, snapshot, short_id=short, mode=mode)
+                self.journal.append("snapshot.checked_out", snapshot_digest=resolved_id, mode=mode)
+                return json.dumps(
+                    {
+                        "snapshot_digest": resolved_id,
+                        "short_id": resolved_id[:12],
+                        "mode": mode,
+                        "destination": destination,
+                    }
+                )
 
             checkpoint = self.root / "checkpoint.sqlite"
             if checkpoint.is_symlink():
                 raise BoundaryError("checkpoint cannot be a symlink")
             if not checkpoint.exists():
                 write_new(checkpoint, b"")
-            experience_root = private_directory(self.sessions / ".experience")
-            private_directory(experience_root / "skills")
-            experience = FilesystemBackend(root_dir=experience_root, virtual_mode=True)
-            backend = CompositeBackend(default=sandbox, routes={"/experience/": experience})
+
+            routes: dict[str, Any] = {"/history/": self.store.history_backend()}
+            skills = list(self.config.skills)
+            memory = list(self.config.memory)
+            experience = mount_experience(self.store.sessions_root, enabled=self.config.enable_experience)
+            if experience is not None:
+                routes["/experience/"] = experience
+                skills = ["/experience/skills/", *skills]
+                memory = ["/experience/AGENTS.md", *memory]
+
+            backend = CompositeBackend(default=sandbox, routes=routes)
             async with AsyncSqliteSaver.from_conn_string(str(checkpoint)) as saver:
                 agent = create_deep_agent(
                     model=self.model,
                     backend=backend,
                     checkpointer=saver,
-                    tools=[evaluate_development, replicate_development, read_experiment_history],
+                    tools=[evaluate_snapshot, replicate_snapshot, checkout_snapshot],
                     system_prompt=Path(__file__).with_name("prompts").joinpath("coding.j2").read_text(),
                     middleware=[RecoverTools(self.journal)],
-                    skills=["/experience/skills/", *self.config.skills],
-                    memory=["/experience/AGENTS.md", *self.config.memory],
+                    skills=skills,
+                    memory=memory,
                     name="harness_optimizer",
                 )
                 graph_config = {
@@ -372,38 +264,34 @@ class CodingSession:
                 state = await agent.aget_state(graph_config)
                 checkpoint_id = (state.config or {}).get("configurable", {}).get("checkpoint_id")
                 if request.task is None and not state.next:
-                    if not checkpoint_id or self.lineage.checkpoint_delivered(checkpoint_id):
+                    if not checkpoint_id or self.store.checkpoint_delivered(checkpoint_id):
                         raise BoundaryError(
                             "there is no interrupted graph or unfinished delivery to resume; supply a task"
                         )
-                    # The graph finished, but snapshot/export failed or was cancelled. Reuse the
-                    # framework's durable values without re-running tools or making model calls.
                     result = state.values
                 else:
                     graph_input = {"messages": [{"role": "user", "content": request.task}]} if request.task else None
                     result = await agent.ainvoke(graph_input, config=graph_config, durability="sync")
                     state = await agent.aget_state(graph_config)
                     checkpoint_id = (state.config or {}).get("configurable", {}).get("checkpoint_id")
+
                 snapshot = await asyncio.to_thread(sandbox.snapshot)
-                snapshot_id = await asyncio.to_thread(self.save_snapshot, snapshot)
-                delivery = self.lineage.delivery(
-                    run_id, snapshot_id, baseline_digest=digest(baseline), checkpoint_id=checkpoint_id
+                snapshot_id = await asyncio.to_thread(self.store.save_snapshot, snapshot)
+                delivery = self.store.delivery(
+                    run_id, snapshot_id, baseline_digest=baseline_id, checkpoint_id=checkpoint_id
                 )
-                # A model summary is a proposal, never an acceptance decision.
                 last = result.get("messages", [])[-1:]
                 answer = last[0].content if last else ""
                 outcome = {
                     "status": "completed",
                     "snapshot_id": snapshot_id,
                     "delivery": delivery,
-                    "delivery_manifest": str(self.lineage.deliveries / f"{run_id}.json"),
+                    "delivery_manifest": str(self.store.deliveries / f"{run_id}.json"),
                     "answer": answer,
                     "release_status": "not_released",
                     "sandbox_runtime": getattr(sandbox, "runtime_identity", {}),
                 }
         except BaseException as exc:
-            # LangGraph keeps completed steps on cancellation/recursion exhaustion. The candidate tree
-            # is retained. Nothing restores an old checkpoint over a newly supplied task on resume.
             self.journal.append("session.interrupted", error_type=type(exc).__name__, run_id=run_id)
             raise
         finally:
@@ -419,8 +307,8 @@ class CodingSession:
                     tokens=trace.tokens,
                     elapsed_seconds=round(time.monotonic() - start, 3),
                 )
-        write_new(
+        write_immutable_json(
             self.root / f"result-{run_id}.json",
-            json.dumps({key: value for key, value in outcome.items() if key != "answer"}, indent=2).encode(),
+            {key: value for key, value in outcome.items() if key != "answer"},
         )
         return self.journal.redact(outcome)

@@ -17,8 +17,9 @@ from robotics_meta_harness.common.corpus import corpus_identity
 from robotics_meta_harness.common.corpus import corpus_path
 from robotics_meta_harness.common.storage import BoundaryError
 from robotics_meta_harness.common.storage import digest
-from robotics_meta_harness.evaluation.cases import Case
-from robotics_meta_harness.evaluation.cases import normalize_question
+
+from .cases import Case
+from .cases import normalize_question
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 

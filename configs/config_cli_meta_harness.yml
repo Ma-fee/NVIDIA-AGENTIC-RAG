@@ -27,10 +27,11 @@ functions:
   meta_harness:
     _type: meta_harness
     llm: meta_coding
-    repository: ${META_REPOSITORY:-.}
-    baseline_ref: ${META_BASELINE_REF:-HEAD}
+    seed_path: ${META_SEED_PATH:-seeds/robotics_rag}
     sessions_root: ${META_SESSIONS_ROOT:-artifacts_out_meta/coding}
     recursion_limit: 10000
+    prewarm_baseline: true
+    enable_experience: true
     sandbox:
       # Start sandbox_service separately. Default socket: /tmp/robotics-sandbox-<uid>/control.sock.
       # service_socket: /private/short-pool-root/control.sock
@@ -50,10 +51,13 @@ functions:
     evaluation:
       development_dataset: ${META_DEVELOPMENT_DATASET}
       holdout_dataset: ${META_HOLDOUT_DATASET}
+      # Optional third split (Train/Gate/Sealed governance) when published in manifest.json.
+      # gate_dataset: ${META_GATE_DATASET}
       benchmark_manifest: ${META_BENCHMARK_MANIFEST}
       judge_llm: independent_judge
-      command: bash scripts/robotics/run_candidate.sh
+      command: bash run_candidate.sh
       case_timeout: 1800
+      max_concurrency: 1
       primary_metric: judge_accept_rate
       direction: maximize
       minimum_improvement: 0.0
@@ -61,6 +65,11 @@ functions:
         task_success_rate: maximize
         reliability: maximize
       replication_count: 3
+      # RRSI noise-band & cost regularization plus DarwinX stable-pass protection (enabled by default):
+      noise_band_sigma: 1.0
+      max_relative_cost_growth: 0.25
+      cost_gain_slope: 2.0
+      max_stable_pass_regressions: 0
     skills: []
     memory: []
 

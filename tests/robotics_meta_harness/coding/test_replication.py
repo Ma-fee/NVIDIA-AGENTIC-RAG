@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 
 from robotics_meta_harness.common.storage import BoundaryError
+from robotics_meta_harness.evaluation.config import EvaluationConfig
 from robotics_meta_harness.evaluation.evaluator import Evaluator
-from robotics_meta_harness.meta.config import EvaluationConfig
-from robotics_meta_harness.meta.lineage import CandidateLineage
+from robotics_meta_harness.store.session import SessionStore
 
 from .test_boundaries import archive
 from .test_boundaries import settings
@@ -170,10 +170,10 @@ async def test_replication_count_configuration_and_validation(tmp_path, repetiti
 
 
 def test_lineage_keeps_snapshots_and_contexts_separate(tmp_path):
-    ledger = CandidateLineage(tmp_path, primary_metric="metric", direction="maximize")
+    ledger = SessionStore(tmp_path, "rep-contexts", primary_metric="metric", direction="maximize")
     context = {"model": "fixture"}
     for stamp, snapshot in (("1", "a" * 64), ("2", "b" * 64)):
-        ledger.record(
+        ledger.record_evaluation(
             "development-" + stamp * 32,
             {
                 "snapshot_digest": snapshot,

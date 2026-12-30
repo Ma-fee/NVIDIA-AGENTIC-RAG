@@ -15,13 +15,13 @@ from pathlib import Path
 import httpx
 import pytest
 
+from robotics_meta_harness.common.fs import Journal
 from robotics_meta_harness.common.storage import BoundaryError
 from robotics_meta_harness.common.storage import digest
-from robotics_meta_harness.meta.artifacts import Journal
-from robotics_meta_harness.meta.config import SandboxConfig
-from robotics_meta_harness.meta.config import TargetAccess
-from robotics_meta_harness.meta.sandbox import CandidateSandbox
-from robotics_meta_harness.meta.sandbox import ServiceClient
+from robotics_meta_harness.runtime.config import SandboxConfig
+from robotics_meta_harness.runtime.config import TargetAccess
+from robotics_meta_harness.runtime.sandbox import CandidateSandbox
+from robotics_meta_harness.runtime.sandbox import ServiceClient
 from robotics_meta_harness.sandbox_service.config import PoolConfig
 from robotics_meta_harness.sandbox_service.pool import CAPABILITIES
 from robotics_meta_harness.sandbox_service.pool import DockerDriver

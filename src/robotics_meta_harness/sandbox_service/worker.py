@@ -102,7 +102,7 @@ def execute(request: dict, uid: int, payload: bytes) -> tuple[dict, bytes]:
         "HOME": "/scratch",
         "LANG": "C.UTF-8",
         "PYTHONDONTWRITEBYTECODE": "1",
-        "PYTHONPATH": "/workspace/repo/src:/workspace/repo/services:/tmp/candidate-imports",
+        "PYTHONPATH": "/workspace/repo/src:/workspace/repo",
         # Candidate placeholder only; host gateway injects the real credential.
         "OPENAI_API_KEY": "sandbox-gateway",  # pragma: allowlist secret
         "TARGET_MODEL": "host-pinned",
@@ -111,7 +111,7 @@ def execute(request: dict, uid: int, payload: bytes) -> tuple[dict, bytes]:
         "META_CORPUS_ROOT": "/corpus",
         "META_EMBEDDING_MODEL": request.get("embedding_model") or "",
     }
-    command = "umask 077\npython -I /opt/robotics-runner/bootstrap.py || exit $?\n" + request["command"]
+    command = "umask 077\n" + request["command"]
     with tempfile.TemporaryFile() as output:
         process = subprocess.Popen(
             ["/bin/bash", "-c", command],

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Real Deep Agents graph contract tests with scripted model/transport, not live autonomy evidence."""
+"""Real Deep Agents graph contract tests with /history/ filesystem-first architecture."""
 
 import asyncio
 import json
@@ -18,9 +18,12 @@ from pydantic import Field
 from robotics_meta_harness.common.storage import BoundaryError
 from robotics_meta_harness.common.storage import digest
 from robotics_meta_harness.common.storage import private_directory
+from robotics_meta_harness.governance.holdout import review_holdout
 from robotics_meta_harness.meta.agent import CodingSession
 from robotics_meta_harness.meta.config import SessionRequest
-from robotics_meta_harness.meta.sandbox import CandidateSandbox
+from robotics_meta_harness.observability.viewer import format_inspection_markdown
+from robotics_meta_harness.observability.viewer import inspect_session
+from robotics_meta_harness.runtime.sandbox import CandidateSandbox
 
 from .test_boundaries import archive
 from .test_boundaries import settings
@@ -41,10 +44,7 @@ def call(name, **args):
     return AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": f"call-{name}"}])
 
 
-@pytest.mark.parametrize("export_failure", [False, True])
-async def test_stock_graph_recovers_errors_edits_and_evaluates_same_tree_then_resumes(
-    tmp_path, monkeypatch, export_failure
-):
+async def test_stock_graph_recovers_errors_edits_evaluates_and_reads_history_fs(tmp_path, monkeypatch):
     config = settings(tmp_path)
     evaluated = []
     repositories = []
@@ -91,31 +91,40 @@ async def test_stock_graph_recovers_errors_edits_and_evaluates_same_tree_then_re
         def snapshot(self):
             return archive(content=(self.workspace / "hello.py").read_bytes())
 
-        def upload_files(self, files):
-            from deepagents.backends.protocol import FileUploadResponse
-
-            return [FileUploadResponse(path=p, error="permission_denied" if export_failure else None) for p, _ in files]
-
         def close(self):
             pass
 
     class TestEvaluator:
-        def __init__(self, *args):
+        def __init__(self, *args, **kwargs):
             self.development = []
             self.environment = {"fixture": True}
+            self.baseline_development = None
 
-        async def development_evaluation(self, data):
+        async def development_evaluation(self, data, **_kwargs):
             evaluated.append(data)
             path = private_directory(tmp_path / ("development-" + "a" * 32))
             comparison = {
                 "snapshot_digest": digest(data),
+                "dataset_digest": "dataset",
+                "corpus_digest": "c" * 64,
                 "verdict": "eligible_for_host_review",
-                "candidate": {config.evaluation.primary_metric: 1.0},
+                "baseline": {config.evaluation.primary_metric: 0.0, "model_calls": 1},
+                "candidate": {config.evaluation.primary_metric: 1.0, "model_calls": 1},
+                "case_outcomes": {
+                    "wins": ["development"],
+                    "losses": [],
+                    "win_count": 1,
+                    "loss_count": 0,
+                    "net_case_gain": 1,
+                    "stable_pass_regressions": [],
+                    "stable_pass_regression_count": 0,
+                    "candidate_failure_stages": {"passed": 1},
+                },
                 "diagnostics": {
                     "candidate": [
                         {
                             "case_id": "development",
-                            "trusted": {"citation_recall": 1.0},
+                            "trusted": {"accepted": True, "citation_recall": 1.0, "failure_stage": "passed"},
                             "candidate_reported": {"termination_reason": "submitted"},
                         }
                     ]
@@ -123,6 +132,9 @@ async def test_stock_graph_recovers_errors_edits_and_evaluates_same_tree_then_re
             }
             (path / "comparison.json").write_text(json.dumps(comparison))
             return comparison, path
+
+    candidate_snap = archive(content=b"print('candidate')\n")
+    cand_short = digest(candidate_snap)[:12]
 
     model = ScriptedModel(
         responses=[
@@ -137,7 +149,11 @@ async def test_stock_graph_recovers_errors_edits_and_evaluates_same_tree_then_re
             call("write_file", file_path="/experience/notes.md", content="Cross-session note sentinel"),
             call("edit_file", file_path="/hello.py", old_string="baseline", new_string="candidate"),
             call("execute", command="python experiment.py"),
-            call("evaluate_development"),
+            call("evaluate_snapshot", note="improved hello"),
+            # Directly inspect Meta-Harness /history/ filesystem and confirm read-only protection!
+            call("read_file", file_path="/history/frontier.json"),
+            call("read_file", file_path=f"/history/candidates/{cand_short}/repo/hello.py"),
+            call("write_file", file_path="/history/frontier.json", content="tampered"),
             AIMessage(content="Candidate retained for host review."),
             AIMessage(content="Follow-up task received."),
             call("execute", command="long test"),
@@ -148,13 +164,13 @@ async def test_stock_graph_recovers_errors_edits_and_evaluates_same_tree_then_re
     )
     monkeypatch.setattr("robotics_meta_harness.meta.agent.CandidateSandbox", FileTestSandbox)
     monkeypatch.setattr("robotics_meta_harness.meta.agent.Evaluator", TestEvaluator)
-    monkeypatch.setattr(CodingSession, "baseline", lambda self: archive())
+    monkeypatch.setattr(CodingSession, "baseline", lambda self, benchmark=None: archive())
     session = CodingSession(config, "coding-test", model, None)
     outcome = await session.run(
         SessionRequest(session_id="coding-test", task="Improve the target project and verify it.")
     )
     assert outcome["status"] == "completed" and outcome["release_status"] == "not_released"
-    assert evaluated == [archive(content=b"print('candidate')\n")]
+    assert evaluated == [candidate_snap]
     assert (repositories[0] / "experiment.py").is_file()
     assert "candidate" in (repositories[0] / "hello.py").read_text()
     assert (session.root / "checkpoint.sqlite").stat().st_mode & 0o777 == 0o600
@@ -162,15 +178,18 @@ async def test_stock_graph_recovers_errors_edits_and_evaluates_same_tree_then_re
     assert "recoverable command error" not in journal and "model.request" in journal and "tool.response" in journal
     assert "development.evaluated" in journal
     assert "Improve the target project" not in journal
-    history = json.loads(session.history.path.read_text())
-    assert history["snapshot_digest"] == outcome["snapshot_id"]
-    assert history["diagnostics"]["candidate"][0]["trusted"]["citation_recall"] == 1.0
-    assert any("termination_reason" in str(content) and "citation_recall" in str(content) for content in model.observed)
+    assert any("read-only host archive" in str(content) for content in model.observed)
+    assert any("per_case_leaders" in str(content) for content in model.observed)
     assert outcome["delivery"]["evaluation_status"] == "evaluated"
     assert outcome["delivery"]["historical_best_candidate"]["snapshot_digest"] == outcome["snapshot_id"]
     assert json.loads(Path(outcome["delivery_manifest"]).read_text()) == outcome["delivery"]
-    assert any("observation_export_status" in str(content) for content in model.observed)
     assert (session.root / "snapshots" / f"{outcome['snapshot_id']}.tar").read_bytes() == evaluated[0]
+
+    # Observability viewer inspects store read-only and renders dual cost ledger + lineage table.
+    inspection = inspect_session(session.store)
+    assert inspection["cost_ledger"]["offline_search"]["development_evaluations"] == 1
+    assert cand_short in format_inspection_markdown(inspection)
+
     followup = await session.run(
         SessionRequest(session_id="coding-test", task="Do not repeat edits. Summarize current state.")
     )
@@ -194,9 +213,10 @@ async def test_stock_graph_recovers_errors_edits_and_evaluates_same_tree_then_re
     assert unmeasured["delivery"]["development_evaluations"] == []
     assert unmeasured["delivery"]["historical_best_candidate"]["snapshot_digest"] == outcome["snapshot_id"]
 
+    # Next session reads cross-session history directly via /history/cross_session.json (no pagination RPC).
     next_model = ScriptedModel(
         responses=[
-            call("read_experiment_history"),
+            call("read_file", file_path="/history/cross_session.json"),
             call("read_file", file_path="/experience/notes.md"),
             AIMessage(content="Reused."),
         ]
@@ -227,13 +247,12 @@ async def test_completed_graph_retries_failed_snapshot_without_replaying_model(t
 
     model = ScriptedModel(responses=[AIMessage(content="Finished autonomous work.")])
     monkeypatch.setattr("robotics_meta_harness.meta.agent.CandidateSandbox", FinalizingSandbox)
-    monkeypatch.setattr(CodingSession, "baseline", lambda self: archive())
+    monkeypatch.setattr(CodingSession, "baseline", lambda self, benchmark=None: archive())
     session = CodingSession(config, "snapshot-retry", model, None)
     with pytest.raises(RuntimeError, match="snapshot resource"):
         await session.run(SessionRequest(session_id=session.session_id, task="Work on the candidate."))
     observed_before = list(model.observed)
     assert observed_before
-    # A new host object loads the completed LangGraph state and retries only finalization.
     session = CodingSession(config, "snapshot-retry", model, None)
     result = await session.run(SessionRequest(session_id=session.session_id))
     assert result["status"] == "completed" and result["snapshot_id"] == digest(archive(content=b"completed candidate"))
@@ -263,7 +282,7 @@ async def test_meta_can_replicate_current_or_selected_snapshot_through_tool(tmp_
             pass
 
     class ReplicationEvaluator:
-        def __init__(self, *args):
+        def __init__(self, *args, **kwargs):
             self.development = []
             self.environment = {"fixture": True}
 
@@ -285,37 +304,161 @@ async def test_meta_can_replicate_current_or_selected_snapshot_through_tool(tmp_
                 "scores": [0.4, 0.4, 0.4],
                 "mean": 0.4,
                 "standard_deviation": 0.0,
+                "noise_band": 0.0,
+                "stable_pass_ids": ["development"],
+                "stable_pass_regressions": [],
+                "verdict": "no_improvement",
                 "classification_counts": {"stable_pass": 1, "stable_fail": 0, "fluctuating": 0, "incomplete": 0},
                 "fluctuation_count": 0,
-                "baseline_aa": {"mean": 0.5},
+                "baseline_aa": {"mean": 0.5, "per_case": {"development": {"classification": "stable_pass"}}},
                 "attempts": [],
             }
 
     session = CodingSession(config, "replication-tool", ScriptedModel(responses=[]), None)
-    selected_id = session.save_snapshot(selected_bytes)
+    selected_id = session.store.save_snapshot(selected_bytes)
     model = ScriptedModel(
         responses=[
-            call("replicate_development", snapshot_id=selected_id),
-            call("replicate_development"),
+            call("replicate_snapshot", snapshot_id=selected_id),
+            call("replicate_snapshot"),
             AIMessage(content="Replication requested."),
         ]
     )
     session.model = model
     monkeypatch.setattr("robotics_meta_harness.meta.agent.CandidateSandbox", ReplicationSandbox)
     monkeypatch.setattr("robotics_meta_harness.meta.agent.Evaluator", ReplicationEvaluator)
-    monkeypatch.setattr(CodingSession, "baseline", lambda self: baseline_bytes)
+    monkeypatch.setattr(CodingSession, "baseline", lambda self, benchmark=None: baseline_bytes)
     outcome = await session.run(SessionRequest(session_id="replication-tool", task="Replicate selected and current."))
     assert replicated == [selected_bytes, candidate_bytes]
     assert outcome["delivery"]["validated_replication"]["mean"] == 0.4
     assert outcome["delivery"]["final_validation_basis"] == "independent_development_replication"
-    events = [json.loads(line) for line in session.history.path.read_text().splitlines()]
+    events = [json.loads(line) for line in session.store.global_ledger.path.read_text().splitlines()]
     assert any(event["event"] == "development.replicated" for event in events)
-    assert len(list(session.lineage.replications.glob("*.json"))) == 2
+    assert len(list(session.store.replications.glob("*.json"))) == 2
     assert any("replication_id" in str(content) for content in model.observed)
 
 
-async def test_holdout_opening_permanently_blocks_further_optimization(tmp_path):
-    session = CodingSession(settings(tmp_path), "sealed", None, None)
-    (session.root / "sealed.json").write_text("{}")
+async def test_batch_holdout_seals_session_before_evaluation_and_evaluates_all_candidates(tmp_path):
+    config = settings(tmp_path)
+    session = CodingSession(config, "batch-sealed", None, None)
+    base = archive(content=b"base")
+    snap_a = session.store.save_snapshot(archive(content=b"cand-a"))
+    snap_b = session.store.save_snapshot(archive(content=b"cand-b"))
+    seen_sealed_during_eval = []
+
+    class FakeHoldoutEvaluator:
+        async def run(self, snapshot, *, sealed=False):
+            assert sealed is True
+            seen_sealed_during_eval.append(session.store.is_sealed)
+            score = 0.0 if snapshot == base else (1.0 if digest(snapshot) == snap_a else 0.5)
+            return (
+                {
+                    "snapshot_digest": digest(snapshot),
+                    "dataset_digest": "holdout-hash",
+                    "metrics": {
+                        "faults": 0,
+                        "task_success_rate": 1.0,
+                        "reliability": 1.0,
+                        "judge_accept_rate": score,
+                    },
+                    "cases": [
+                        {
+                            "case_id": "holdout",
+                            "accepted": score == 1.0,
+                            "fault": False,
+                            "sandbox_runtime": {"image_id": "img", "configuration_digest": "cfg"},
+                        }
+                    ],
+                },
+                private_directory(tmp_path / f"holdout-{digest(snapshot)[:8]}"),
+            )
+
+        def compare(self, baseline_rep, candidate_rep):
+            verdict = (
+                "eligible_for_host_review"
+                if candidate_rep["metrics"]["judge_accept_rate"] > baseline_rep["metrics"]["judge_accept_rate"]
+                else "no_improvement"
+            )
+            return {"verdict": verdict, "candidate": candidate_rep["metrics"]}
+
+    batch = await review_holdout(
+        session.store,
+        lambda _b: FakeHoldoutEvaluator(),
+        [snap_a, snap_b],
+        approve=True,
+        baseline_bytes=base,
+    )
+    assert all(seen_sealed_during_eval) and len(seen_sealed_during_eval) == 3
+    assert batch["mode"] == "batch_holdout" and len(batch["results"]) == 2
+    assert all(item["host_approved"] is True for item in batch["results"])
     with pytest.raises(BoundaryError, match="permanently sealed"):
-        await session.run(SessionRequest(session_id="sealed", task="improve"))
+        await session.run(SessionRequest(session_id="batch-sealed", task="improve"))
+
+
+async def test_genesis_prewarm_and_checkout_snapshot_support_short_ids_and_recombination(tmp_path, monkeypatch):
+    config = settings(tmp_path)
+    config.prewarm_baseline = True
+    specialist_bytes = archive("hello.py", b"print('specialist-v1')\n")
+    staged_calls = []
+
+    class PrewarmSandbox(CandidateSandbox):
+        def __init__(self, root, *_args, **_kwargs):
+            self.root = private_directory(root)
+            (self.root / "service-lease.json").touch()
+
+        def snapshot(self):
+            return specialist_bytes
+
+        def stage_snapshot(self, snapshot, *, short_id, mode="scratch"):
+            staged_calls.append((snapshot, short_id, mode))
+            return f"/scratch/candidates/{short_id}" if mode == "scratch" else "/workspace/repo"
+
+        def close(self):
+            pass
+
+    class PrewarmEvaluator:
+        def __init__(self, *args, **kwargs):
+            self.development = []
+            self.environment = {"fixture": True}
+            self.baseline_development = None
+
+        async def run(self, snapshot, *, sealed=False):
+            assert sealed is False
+            return (
+                {
+                    "snapshot_digest": digest(snapshot),
+                    "metrics": {"judge_accept_rate": 0.0, "faults": 0},
+                    "cases": [
+                        {
+                            "case_id": "development",
+                            "group": "table",
+                            "accepted": False,
+                            "fault": False,
+                            "failure_stage": "retrieval_miss",
+                            "diagnostics": {"trusted": {"failure_stage": "retrieval_miss"}},
+                        }
+                    ],
+                },
+                private_directory(tmp_path / "prewarm-base"),
+            )
+
+    session = CodingSession(config, "prewarm-checkout", ScriptedModel(responses=[]), None)
+    real_baseline = session.baseline()
+    spec_id = session.store.save_snapshot(specialist_bytes)
+    model = ScriptedModel(
+        responses=[
+            # Turn 1: frontier.json is ALREADY prewarmed with baseline failure_stages before any evaluate_snapshot!
+            call("read_file", file_path="/history/frontier.json"),
+            call("checkout_snapshot", snapshot_id=spec_id[:12], mode="scratch"),
+            call("checkout_snapshot", snapshot_id="baseline", mode="replace"),
+            AIMessage(content="Inspected prewarmed baseline and staged specialist."),
+        ]
+    )
+    session.model = model
+    monkeypatch.setattr("robotics_meta_harness.meta.agent.CandidateSandbox", PrewarmSandbox)
+    monkeypatch.setattr("robotics_meta_harness.meta.agent.Evaluator", PrewarmEvaluator)
+    await session.run(SessionRequest(session_id="prewarm-checkout", task="Inspect baseline and branch."))
+    assert any("retrieval_miss" in str(content) for content in model.observed)
+    assert staged_calls == [
+        (specialist_bytes, spec_id[:12], "scratch"),
+        (real_baseline, "baseline", "replace"),
+    ]

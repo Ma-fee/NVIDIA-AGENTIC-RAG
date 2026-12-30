@@ -16,13 +16,13 @@ from langchain_core.outputs import ChatResult
 from robotics_meta_harness.common.storage import BoundaryError
 from robotics_meta_harness.common.storage import digest
 from robotics_meta_harness.dataset.agent import DatasetAgent
+from robotics_meta_harness.dataset.cases import load_cases
 from robotics_meta_harness.dataset.corpus import Corpus
 from robotics_meta_harness.dataset.corpus import Draft
 from robotics_meta_harness.dataset.corpus import Review
 from robotics_meta_harness.dataset.corpus import encode
 from robotics_meta_harness.dataset.manifest import validate_published_benchmark
 from robotics_meta_harness.dataset.publish import publish
-from robotics_meta_harness.evaluation.cases import load_cases
 
 
 @pytest.fixture
